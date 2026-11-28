@@ -95,19 +95,17 @@ Admin or staff. Body:
 
 `locationId` and `items` are required. `quantity` is an integer of at least 1. Repeated lines for the same product are added together. `201` returns the receipt, including `items` copied from `inventory_movement` and `totalQuantity`.
 
-### `GET /api/v1/inventory/receipts`
+### `GET /api/v1/inventory/logs`
 
-Query: `locationId`, `productId`, `page` (default 1), `pageSize` (default 20, maximum 100). Response:
+Unified paginated inventory operation history replacing `GET /inventory/receipts`, `GET /inventory/movements`, and `GET /inventory/adjustments/logs`.
+
+Query: `category` (`all` | `receipt` | `adjustment` | `checkout`), `storeName`, `locationId`, `productId`, `keyword`, `startDate`, `endDate`, `page` (default 1), `pageSize` (default 20, maximum 100). Response:
 
 ```json
 { "items": [], "page": 1, "pageSize": 20, "total": 0 }
 ```
 
-`items` are newest first.
-
-### `GET /api/v1/inventory/movements`
-
-Query: `productId`, `locationId`, `type`, `page`, `pageSize`. `type` is one of `receipt`, `transfer_out`, `transfer_in`, `adjust`, `sale`, `return_restock`. The page shape is the same as receipts. Receipt rows include `sku` and `name`. There is no `condition` filter.
+Each item in `items` groups movements by `(sourceType, sourceId)` newest first, with `items[].changes[]` (`location`, `locationName`, `oldQty`, `newQty`, `diff`) plus `orderNumber` / `branchName` (checkout) or `supplier` (receipt).
 
 ### `POST /api/v1/inventory/batch-adjustments`
 

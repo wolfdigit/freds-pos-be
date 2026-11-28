@@ -614,6 +614,9 @@ class CheckoutService:
                 operator_name=cashier_name,
                 locks=locks,
                 preorder_pickup=line.preorder_pickup,
+                sku=line.sku,
+                name=line.name,
+                reason=line.return_reason if line.quantity < 0 else None,
             )
             if line.original_item is not None:
                 line.original_item.returned_quantity += abs(line.quantity)

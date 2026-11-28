@@ -449,9 +449,9 @@ def test_batch_adjust_reason_is_optional_and_can_set_returned_location_negative(
     )
     assert noted.status_code == 200, noted.text
 
-    logs = client.get("/api/v1/inventory/adjustments/logs", headers=headers)
+    logs = client.get("/api/v1/inventory/logs", params={"category": "adjustment"}, headers=headers)
     assert logs.status_code == 200, logs.text
-    assert sorted(log.get("note") or "" for log in logs.json()) == ["", "", "退貨盤點"]
+    assert sorted(log.get("note") or "" for log in logs.json()["items"]) == ["", "", "退貨盤點"]
 
 
 def test_checkout_deducts_each_sale_line_and_restock_false_uses_the_returned_location(client, google_jwks):

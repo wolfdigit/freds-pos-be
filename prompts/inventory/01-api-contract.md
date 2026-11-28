@@ -81,7 +81,7 @@ If a store mapping still lands after the locks, the delete rolls back and return
 
 ## `POST /inventory/receipts`
 
-Adds quantity at `locationId`. Repeated lines for the same product add together. Optional `supplier` and `note`. Deleted products can still be received. Each line is stored as an `inventory_movement` with `type=receipt`, plus `sku` and `name`. `GET /inventory/receipts` reads those movements back as `items`.
+Adds quantity at `locationId`. Repeated lines for the same product add together. Optional `supplier` and `note`. Deleted products can still be received. Each line is stored as an `inventory_movement` with `type=receipt`, plus `sku`, `name`, and `location_name`.
 
 ## `POST /inventory/transfers`
 
@@ -112,9 +112,20 @@ A short source is `409` `INSUFFICIENT_INVENTORY`. There is no partial move.
 
 Each `changes[]` entry sets one location to `newQty`. `note` is optional; omitted or blank text is stored as null. `operatorName` and `timestamp` are ignored; the server uses the session operator and the server clock. One bad row rolls the whole batch back.
 
-## `GET /inventory/movements`
+## `GET /inventory/logs`
 
-Filters: `productId`, `locationId`, `type`, `page`, `pageSize`. Newest first. Types: `receipt`, `transfer_out`, `transfer_in`, `adjust`, `sale`, `return_restock`. Receipt rows include `sku` and `name`.
+Unified paginated operation log replacing `GET /inventory/movements`, `GET /inventory/adjustments/logs`, and `GET /inventory/receipts`. Groups `inventory_movement` rows by `(source_type, source_id)` newest first, returning product-grouped `items[].changes[]` (`oldQty`, `newQty`, `diff`).
+
+Filters:
+- `category`: `all` | `receipt` | `adjustment` (includes `adjustment` and `transfer`) | `checkout` (`checkout_order`)
+- `storeName`: operations touching any of this store's 3 bound locations (`inventoryLocationId`, `returnedInventoryLocationId`, `preorderInventoryLocationId`); blank = all; unknown store = `404` `STORE_NOT_FOUND`
+- `locationId`: operations touching this location (full `items[].changes[]` across all locations in the operation are still returned)
+- `productId`: operations touching this product (full operation items are still returned)
+- `keyword`: case-insensitive match on SKU, normalized SKU, product name, barcode, brand, `orderNumber`, `branchName`, `supplier`, `note`/`reason`, `operatorName`, or `sourceId`
+- `startDate` (`>=`), `endDate` (`<`)
+- `page` (default 1), `pageSize` (default 20, max 100)
+
+Each `InventoryLog` carries `id`, `category`, `sourceType` (`receipt` | `adjustment` | `transfer` | `checkout_order`), `createdAt`, `operatorName`, `totalQtyChange`, `note`, `orderNumber`, `branchName`, `supplier`, and `items[]`.
 
 ## Checkout stock
 

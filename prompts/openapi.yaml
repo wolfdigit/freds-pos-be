@@ -429,58 +429,48 @@ paths:
                 $ref: '#/components/schemas/InventoryReceipt'
         '404':
           $ref: '#/components/responses/NotFound'
-    get:
-      tags: [products]
-      operationId: searchInventoryReceipts
-      summary: List stock receipts
-      parameters:
-        - name: locationId
-          in: query
-          schema:
-            type: string
-        - name: productId
-          in: query
-          schema:
-            type: string
-        - name: page
-          in: query
-          schema:
-            type: integer
-            minimum: 1
-            default: 1
-        - name: pageSize
-          in: query
-          schema:
-            type: integer
-            minimum: 1
-            maximum: 100
-            default: 20
-      responses:
-        '200':
-          description: Receipt page, newest first
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/InventoryReceiptPage'
 
-  /inventory/movements:
+  /inventory/logs:
     get:
       tags: [products]
-      operationId: searchInventoryMovements
-      summary: List stock movements
+      operationId: searchInventoryLogs
+      summary: Search unified inventory operation logs
+      description: |
+        Returns paginated inventory operations grouped by `(sourceType, sourceId)`, newest first.
+        Covers receipts (`receipt`), manual/batch adjustments and transfers (`adjustment`), and sales/returns (`checkout`).
       parameters:
-        - name: productId
+        - name: category
           in: query
+          schema:
+            type: string
+            enum: [all, receipt, adjustment, checkout]
+        - name: storeName
+          in: query
+          description: Filter operations touching any of this store's 3 bound locations. Blank = all. Unknown store = 404 STORE_NOT_FOUND.
           schema:
             type: string
         - name: locationId
           in: query
           schema:
             type: string
-        - name: type
+        - name: productId
           in: query
           schema:
             type: string
+        - name: keyword
+          in: query
+          schema:
+            type: string
+        - name: startDate
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: endDate
+          in: query
+          schema:
+            type: string
+            format: date-time
         - name: page
           in: query
           schema:
@@ -496,11 +486,13 @@ paths:
             default: 20
       responses:
         '200':
-          description: Movement page, newest first
+          description: Unified inventory log page, newest first
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/InventoryMovementPage'
+                $ref: '#/components/schemas/InventoryLogPage'
+        '404':
+          $ref: '#/components/responses/NotFound'
 
   /inventory/adjustments:
     post:
@@ -545,22 +537,6 @@ paths:
                 $ref: '#/components/schemas/OkResponse'
         '400':
           $ref: '#/components/responses/BusinessError'
-
-  /inventory/adjustments/logs:
-    get:
-      tags: [products]
-      operationId: getInventoryAdjustmentLogs
-      summary: Get stock adjustment history logs
-      description: Maps to `IProductService.getInventoryAdjustmentLogs`.
-      responses:
-        '200':
-          description: Stock adjustment logs
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/InventoryAdjustmentLog'
 
   /inventory/locations:
     get:
@@ -1907,68 +1883,6 @@ components:
         totalQuantity:
           type: integer
 
-    InventoryReceiptPage:
-      type: object
-      required: [items, page, pageSize, total]
-      properties:
-        items:
-          type: array
-          items:
-            $ref: '#/components/schemas/InventoryReceipt'
-        page:
-          type: integer
-        pageSize:
-          type: integer
-        total:
-          type: integer
-
-    InventoryMovement:
-      type: object
-      required: [id, type, productId, locationId, quantityDelta, quantityAfter, sourceId, operatorName, createdAt]
-      properties:
-        id:
-          type: string
-        type:
-          type: string
-        productId:
-          type: string
-        sku:
-          type: string
-          description: Present on receipt lines.
-        name:
-          type: string
-          description: Present on receipt lines.
-        locationId:
-          type: string
-        quantityDelta:
-          type: integer
-        quantityAfter:
-          type: integer
-        reason:
-          type: string
-        sourceId:
-          type: string
-        operatorName:
-          type: string
-        createdAt:
-          type: string
-          format: date-time
-
-    InventoryMovementPage:
-      type: object
-      required: [items, page, pageSize, total]
-      properties:
-        items:
-          type: array
-          items:
-            $ref: '#/components/schemas/InventoryMovement'
-        page:
-          type: integer
-        pageSize:
-          type: integer
-        total:
-          type: integer
-
     InventoryAdjustRequest:
       type: object
       required: [productId, location, newQuantity, reason]
@@ -2038,25 +1952,56 @@ components:
         summaryText:
           type: string
 
-    InventoryAdjustmentLog:
+    InventoryLog:
       type: object
-      required: [id, timestamp, operatorName, items, totalQtyChange]
+      required: [id, category, sourceType, createdAt, operatorName, totalQtyChange, items]
       properties:
         id:
           type: string
-        timestamp:
+        category:
+          type: string
+          enum: [receipt, adjustment, checkout]
+        sourceType:
+          type: string
+          enum: [receipt, adjustment, transfer, checkout_order]
+        createdAt:
           type: string
           format: date-time
         operatorName:
           type: string
-        items:
-          type: array
-          items:
-            $ref: '#/components/schemas/InventoryItemAdjustment'
         totalQtyChange:
           type: integer
         note:
           type: string
+          nullable: true
+        orderNumber:
+          type: string
+          nullable: true
+        branchName:
+          type: string
+          nullable: true
+        supplier:
+          type: string
+          nullable: true
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/InventoryItemAdjustment'
+
+    InventoryLogPage:
+      type: object
+      required: [items, page, pageSize, total]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/InventoryLog'
+        page:
+          type: integer
+        pageSize:
+          type: integer
+        total:
+          type: integer
 
     PaymentMethodType:
       type: string
