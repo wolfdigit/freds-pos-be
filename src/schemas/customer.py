@@ -6,10 +6,9 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 
 class VipTier(str, Enum):
-    S = "S"
-    A = "A"
-    B = "B"
-    RETAIL = "Retail"
+    NORMAL = "normal"
+    WATCH = "watch"
+    BLOCKED = "blocked"
 
 
 def _blank_to_none(value: object) -> object:

@@ -862,7 +862,7 @@ paths:
           in: query
           schema:
             type: string
-            enum: [ALL, Retail, B, A, S]
+            enum: [ALL, normal, watch, blocked]
           description: Filter by VIP tier or ALL
         - name: page
           in: query
@@ -2337,7 +2337,7 @@ components:
 
     VipTier:
       type: string
-      enum: [Retail, B, A, S]
+      enum: [normal, watch, blocked]
 
     Customer:
       type: object
@@ -2363,7 +2363,7 @@ components:
           format: email
         vipTier:
           $ref: '#/components/schemas/VipTier'
-          description: Tier (等級：Retail, B, A, S)
+          description: Tier (等級：normal 普通, watch 待觀察, blocked 封鎖)
         vipTierName:
           type: string
         totalSpent:

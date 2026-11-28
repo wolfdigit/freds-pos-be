@@ -20,7 +20,7 @@ class Customer(Base):
     name: Mapped[str] = mapped_column(String(256), nullable=False)
     phone: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
     email: Mapped[Optional[str]] = mapped_column(String(256), nullable=True, unique=True)
-    vip_tier: Mapped[str] = mapped_column(String(32), nullable=False, default="Retail")
+    vip_tier: Mapped[str] = mapped_column(String(32), nullable=False, default="normal")
     total_spent: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
