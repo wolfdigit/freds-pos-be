@@ -20,10 +20,9 @@ router = APIRouter()
 
 class VipTierQuery(str, Enum):
     ALL = "ALL"
-    S = "S"
-    A = "A"
-    B = "B"
-    Retail = "Retail"
+    normal = "normal"
+    watch = "watch"
+    blocked = "blocked"
 
 
 @router.get(

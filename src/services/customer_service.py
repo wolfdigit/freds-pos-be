@@ -21,12 +21,11 @@ from src.schemas.customer import (
     VipTier, 
 )
 
-# VIP 等級對應的顯示名稱（與前端 getVipTierName 相同）。
+# 會員等級對應的顯示名稱（與前端 getVipTierName 相同）。
 VIP_TIER_NAME_MAP = {
-    VipTier.S: "S 級特約經銷",
-    VipTier.A: "A 級批發經銷",
-    VipTier.B: "B 級批發經銷",
-    VipTier.RETAIL: "零售客戶 (Retail)",
+    VipTier.NORMAL: "普通",
+    VipTier.WATCH: "待觀察",
+    VipTier.BLOCKED: "封鎖",
 }
 
 _PHONE_STRIP = re.compile(r"[\s\-()]")
@@ -53,23 +52,28 @@ def _new_customer_id() -> str:
     return f"cust-{uuid.uuid4().hex}"
 
 
+def _coerce_vip_tier(vip_tier: str) -> VipTier:
+    try:
+        return VipTier(vip_tier)
+    except ValueError:
+        return VipTier.NORMAL
+
+
 # 依 vip_tier 組出回傳用 vipTierName，不落庫，避免與前端文案漂移。
 def _vip_tier_name(vip_tier: str) -> str:
-    try:
-        return VIP_TIER_NAME_MAP[VipTier(vip_tier)]
-    except ValueError:
-        return VIP_TIER_NAME_MAP[VipTier.RETAIL]
+    return VIP_TIER_NAME_MAP[_coerce_vip_tier(vip_tier)]
 
 
 # 將 ORM Customer 轉成 API 的 CustomerSchema（含衍生 vipTierName）。
 def _to_customer_schema(customer: Customer) -> CustomerSchema:
+    tier = _coerce_vip_tier(customer.vip_tier)
     return CustomerSchema(
         id=customer.id,
         name=customer.name,
         phone=customer.phone or "",
         email=customer.email,
-        vipTier=customer.vip_tier,
-        vipTierName=_vip_tier_name(customer.vip_tier),
+        vipTier=tier,
+        vipTierName=VIP_TIER_NAME_MAP[tier],
         totalSpent=customer.total_spent,
         note=customer.note if customer.note is not None else "",
         createdAt=customer.created_at,
@@ -162,7 +166,7 @@ class CustomerService:
         )
         return stmt.where(or_(name_match, phone_match, email_match))
 
-    # 新增會員：電話必填。缺 vipTier 則 Retail。email 可省略。
+    # 新增會員：電話必填。缺 vipTier 則 normal（普通）。email 可省略。
     def create(self, data: CreateCustomerRequest, *, actor_name: Optional[str] = None) -> CustomerSchema:
         phone = canonicalize_phone(data.phone)
         email = _normalize_email(data.email)
@@ -177,7 +181,7 @@ class CustomerService:
             self._ensure_email_unique(email)
 
         vip_tier = (
-            data.vip_tier.value if data.vip_tier is not None else VipTier.RETAIL.value
+            data.vip_tier.value if data.vip_tier is not None else VipTier.NORMAL.value
         )
         now = datetime.now(timezone.utc)
         actor = (actor_name or "").strip() or None
