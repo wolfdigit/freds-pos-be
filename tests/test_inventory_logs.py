@@ -282,3 +282,17 @@ def test_date_range_and_deleted_location_snapshot_name(client, google_jwks):
     trf_log = next(row for row in all_logs["items"] if row["sourceType"] == "transfer")
     loc_names = {c["location"]: c["locationName"] for c in trf_log["items"][0]["changes"]}
     assert loc_names[temp_loc["id"]] == "臨時快閃倉"
+
+    # 若舊流水連快照名稱都沒有且庫存點已刪除，絕不回傳原始 UUID，改顯示「已刪除據點」
+    db = SessionFactory()
+    try:
+        for row in db.query(InventoryMovement).filter(InventoryMovement.location_id == temp_loc["id"]).all():
+            row.location_name = None
+        db.commit()
+    finally:
+        db.close()
+
+    fallback_logs = client.get("/api/v1/inventory/logs", headers=headers).json()
+    fallback_trf = next(row for row in fallback_logs["items"] if row["sourceType"] == "transfer")
+    fallback_names = {c["location"]: c["locationName"] for c in fallback_trf["items"][0]["changes"]}
+    assert fallback_names[temp_loc["id"]] == "已刪除據點"

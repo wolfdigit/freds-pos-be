@@ -63,6 +63,40 @@ COMPANY_LOCATION_ID = SYSTEM_LOCATIONS[0][1]
 DEFECTIVE_LOCATION_ID = SYSTEM_LOCATIONS[1][1]
 PREORDER_LOCATION_ID = SYSTEM_LOCATIONS[2][1]
 SYSTEM_ROLE_LABELS = {"company": "公司總倉", "preorder": "預購保留", "defective": "退貨品"}
+DEFAULT_LOCATION_NAMES: Dict[str, str] = {
+    **{loc_id: name for loc_id, name, *_ in DEFAULT_LOCATIONS},
+    **{legacy: name for _loc_id, name, *_r, legacy in DEFAULT_LOCATIONS},
+    **{loc_id: name for _role, loc_id, name, *_ in SYSTEM_LOCATIONS},
+}
+
+
+def _is_uuid_like(value: str) -> bool:
+    try:
+        uuid.UUID(value.strip())
+        return True
+    except ValueError:
+        return False
+
+
+def _display_location_name(
+    location_id: str,
+    locations_by_id: Dict[str, str],
+    snapshot_name: Optional[str],
+) -> str:
+    raw = (location_id or "").strip()
+    canonical = LEGACY_LOCATION_IDS.get(raw, raw)
+    live = locations_by_id.get(canonical) or locations_by_id.get(raw)
+    if live and not _is_uuid_like(live):
+        return live
+    snap = (snapshot_name or "").strip()
+    if snap and snap != raw and snap != canonical and not _is_uuid_like(snap):
+        return snap
+    preset = DEFAULT_LOCATION_NAMES.get(canonical) or DEFAULT_LOCATION_NAMES.get(raw)
+    if preset:
+        return preset
+    if not raw or _is_uuid_like(raw):
+        return "已刪除據點"
+    return raw
 
 
 def _raise(status_code: int, code: BusinessErrorCode, message: str) -> None:
@@ -1093,7 +1127,7 @@ class InventoryService:
                     old_qty = first_mov.quantity_after - first_mov.quantity_delta
                     new_qty = last_mov.quantity_after
                     diff = sum(m.quantity_delta for m in loc_movs)
-                    loc_name = locations_by_id.get(loc_id) or last_mov.location_name or loc_id
+                    loc_name = _display_location_name(loc_id, locations_by_id, last_mov.location_name)
                     changes.append(
                         InventoryLocationChange(
                             location=loc_id,
