@@ -443,7 +443,7 @@ paths:
           in: query
           schema:
             type: string
-            enum: [all, receipt, adjustment, checkout]
+            enum: [all, receipt, adjustment, checkout, import]
         - name: storeName
           in: query
           description: Filter operations touching any of this store's 3 bound locations. Blank = all. Unknown store = 404 STORE_NOT_FOUND.
@@ -1219,6 +1219,51 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  /system/stores/{storeName}/products/import:
+    post:
+      tags: [system]
+      operationId: importStoreProducts
+      summary: Import a store product list with opening stock (new store setup)
+      description: |
+        Any business user. The FE parses the Excel file and sends rows; numeric cells are validated here so every
+        bad row is reported with its Excel row number instead of a `422` for the whole body.
+
+        - `dryRun: true` returns the preview only. `dryRun: false` re-runs the same validation under locks and writes
+          only when **no row has an error** (all-or-nothing). With errors it returns `200` with `committed: false`.
+        - Match by exact `sku`. A normalized-SKU match or a shared barcode is only a warning (barcode is never brand
+          filtered). Duplicate SKU in the file, SKU of a deleted product, negative / non-integer quantity or price,
+          `isInventory` not 0/1 are errors. New products need name, brand, barcode and listPrice; `scale` is `''`.
+        - Existing products keep name / listPrice / brand / barcode unless `overwriteExisting` (or the row's
+          `overwrite`) is true; `diffs` always lists what differs.
+        - Every valid row is added to the store's `store_product` list and the store's `productScope` becomes `list`.
+        - `quantity` is **added** to the store's `inventoryLocationId` (可售). `isInventory = 0` or quantity 0/blank
+          writes no stock. Stock changes are one log document: `source_type = import`, id `imp-…`, returned as `logId`
+          (null when no stock changed).
+        - Unknown store is `404` `STORE_NOT_FOUND`.
+      parameters:
+        - name: storeName
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StoreProductImportRequest'
+      responses:
+        '200':
+          description: Preview or import result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StoreProductImportResult'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: A SKU was created by someone else between validation and write (`PRODUCT_SKU_DUPLICATE`).
+
   /system/oauth/accounts:
     get:
       tags: [system]
@@ -1960,10 +2005,10 @@ components:
           type: string
         category:
           type: string
-          enum: [receipt, adjustment, checkout]
+          enum: [receipt, adjustment, checkout, import]
         sourceType:
           type: string
-          enum: [receipt, adjustment, transfer, checkout_order]
+          enum: [receipt, adjustment, transfer, checkout_order, import]
         createdAt:
           type: string
           format: date-time
@@ -2602,6 +2647,188 @@ components:
           type: integer
         listedTotal:
           type: integer
+
+    ImportCell:
+      description: Raw cell value from the sheet (number or text). Blank is null.
+      nullable: true
+      oneOf:
+        - type: number
+        - type: string
+
+    StoreProductImportRow:
+      type: object
+      required: [rowNumber]
+      properties:
+        rowNumber:
+          type: integer
+          minimum: 1
+          description: Excel row number (header is row 1).
+        sku:
+          $ref: '#/components/schemas/ImportCell'
+        name:
+          $ref: '#/components/schemas/ImportCell'
+        listPrice:
+          $ref: '#/components/schemas/ImportCell'
+        barcode:
+          $ref: '#/components/schemas/ImportCell'
+        brand:
+          $ref: '#/components/schemas/ImportCell'
+          description: Final brand after the FE category → brand mapping.
+        isInventory:
+          $ref: '#/components/schemas/ImportCell'
+          description: 1 or 0; blank means 1.
+        quantity:
+          $ref: '#/components/schemas/ImportCell'
+        overwrite:
+          type: boolean
+          nullable: true
+          description: Per-row override of overwriteExisting.
+        parseErrors:
+          type: array
+          maxItems: 20
+          items: { type: string }
+          description: Problems the FE found while reading the sheet (e.g. VLOOKUP miss "X", formula without cached value). Each one is a row error.
+
+    StoreProductImportRequest:
+      type: object
+      required: [rows]
+      properties:
+        dryRun:
+          type: boolean
+          default: true
+        fileName:
+          type: string
+          maxLength: 200
+        overwriteExisting:
+          type: boolean
+          default: false
+        rows:
+          type: array
+          minItems: 1
+          maxItems: 5000
+          items:
+            $ref: '#/components/schemas/StoreProductImportRow'
+
+    StoreProductImportRowResult:
+      type: object
+      required: [rowNumber, action, diffs, overwrite, inListBefore, isInventory, quantity, errors, warnings]
+      properties:
+        rowNumber:
+          type: integer
+        sku:
+          type: string
+          nullable: true
+        name:
+          type: string
+          nullable: true
+        brand:
+          type: string
+          nullable: true
+        barcode:
+          type: string
+          nullable: true
+        listPrice:
+          type: integer
+          nullable: true
+        action:
+          type: string
+          enum: [create, update, unchanged, skip, error]
+        productId:
+          type: string
+          nullable: true
+        existing:
+          type: object
+          nullable: true
+          properties:
+            productId: { type: string }
+            sku: { type: string }
+            name: { type: string }
+            listPrice: { type: integer }
+            brand: { type: string }
+            barcode: { type: string }
+        diffs:
+          type: array
+          items:
+            type: string
+            enum: [name, listPrice, brand, barcode]
+        overwrite:
+          type: boolean
+        inListBefore:
+          type: boolean
+        isInventory:
+          type: boolean
+        quantity:
+          type: integer
+          description: Quantity added to the store's sellable location (0 = none).
+        oldQty:
+          type: integer
+          nullable: true
+        newQty:
+          type: integer
+          nullable: true
+        errors:
+          type: array
+          items: { type: string }
+        warnings:
+          type: array
+          items: { type: string }
+
+    StoreProductImportResult:
+      type: object
+      required: [storeName, locationId, locationName, dryRun, committed, overwriteExisting, productScopeBefore, productScopeAfter, summary, rows]
+      properties:
+        storeName:
+          type: string
+        locationId:
+          type: string
+        locationName:
+          type: string
+        dryRun:
+          type: boolean
+        committed:
+          type: boolean
+        fileName:
+          type: string
+          nullable: true
+        overwriteExisting:
+          type: boolean
+        productScopeBefore:
+          $ref: '#/components/schemas/StoreProductScope'
+        productScopeAfter:
+          $ref: '#/components/schemas/StoreProductScope'
+        logId:
+          type: string
+          nullable: true
+        summary:
+          type: object
+          required: [totalRows, created, updated, unchanged, skipped, errorRows, warningRows, listAdded, stockRows, totalQuantity]
+          properties:
+            totalRows: { type: integer }
+            created: { type: integer }
+            updated: { type: integer }
+            unchanged: { type: integer }
+            skipped: { type: integer }
+            errorRows: { type: integer }
+            warningRows: { type: integer }
+            listAdded: { type: integer }
+            stockRows: { type: integer }
+            totalQuantity: { type: integer }
+        brands:
+          type: array
+          description: Brands used by the file, whether each exists, and similar existing brands (case/space/symbol-insensitive or containing).
+          items:
+            type: object
+            required: [brand, exists, suggestions]
+            properties:
+              brand: { type: string }
+              exists: { type: boolean }
+              suggestions:
+                type: array
+                items: { type: string }
+        rows:
+          type: array
+          items:
+            $ref: '#/components/schemas/StoreProductImportRowResult'
 
     OAuthRole:
       type: string

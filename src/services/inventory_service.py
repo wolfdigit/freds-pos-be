@@ -313,6 +313,8 @@ def _category_for_source_type(source_type: str) -> InventoryLogCategory:
         return "receipt"
     if source_type == "checkout_order":
         return "checkout"
+    if source_type == "import":
+        return "import"
     return "adjustment"
 
 
@@ -966,6 +968,8 @@ class InventoryService:
                 stmt = stmt.where(InventoryMovement.source_type.in_(("adjustment", "transfer")))
             elif cat == "checkout":
                 stmt = stmt.where(InventoryMovement.source_type == "checkout_order")
+            elif cat == "import":
+                stmt = stmt.where(InventoryMovement.source_type == "import")
 
         store_text = (store_name or "").strip()
         store_loc_ids: Optional[set[str]] = None
