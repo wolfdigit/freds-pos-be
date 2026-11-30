@@ -444,6 +444,12 @@ paths:
           schema:
             type: string
             enum: [all, receipt, adjustment, checkout, import]
+        - name: includeCheckout
+          in: query
+          description: Only applies when `category` is omitted or `all`. `false` excludes sales/returns (`checkout_order`) before paging, so `total` and pages match. Ignored for a specific category.
+          schema:
+            type: boolean
+            default: true
         - name: storeName
           in: query
           description: Filter operations touching any of this store's 3 bound locations. Blank = all. Unknown store = 404 STORE_NOT_FOUND.
