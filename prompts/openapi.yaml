@@ -305,6 +305,86 @@ paths:
                 code: PRODUCT_SKU_DUPLICATE
                 message: 貨號已存在
 
+  /products/export:
+    get:
+      tags: [products]
+      operationId: exportProducts
+      summary: Export the inventory product list as CSV
+      description: |
+        Same filters as `GET /products` (`page` / `pageSize` ignored), including store list scope and stock filters.
+        UTF-8 CSV with BOM. Filename prefix `商品庫存`.
+        Header: SKU, 條碼, 品名, 廠牌, 比例, 門市定價, then one column per inventory location name, then 合計.
+        See `prompts/exports/01-api-contract.md`.
+      parameters:
+        - name: keyword
+          in: query
+          schema:
+            type: string
+        - name: scale
+          in: query
+          schema:
+            type: string
+        - name: brand
+          in: query
+          schema:
+            type: string
+        - name: barcode
+          in: query
+          schema:
+            type: string
+        - name: inInventoryOnly
+          in: query
+          schema:
+            type: boolean
+            default: false
+        - name: loginStoreQuantityMin
+          in: query
+          schema:
+            type: integer
+        - name: loginStoreQuantityMax
+          in: query
+          schema:
+            type: integer
+        - name: locationId
+          in: query
+          schema:
+            type: string
+        - name: locationQuantityMin
+          in: query
+          schema:
+            type: integer
+        - name: locationQuantityMax
+          in: query
+          schema:
+            type: integer
+        - name: totalInventoryMin
+          in: query
+          schema:
+            type: integer
+        - name: totalInventoryMax
+          in: query
+          schema:
+            type: integer
+        - name: allProducts
+          in: query
+          schema:
+            type: boolean
+            default: false
+        - name: storeName
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: CSV attachment
+          content:
+            text/csv:
+              schema:
+                type: string
+                format: binary
+        '404':
+          $ref: '#/components/responses/NotFound'
+
   /products/{productId}:
     get:
       tags: [products]
@@ -444,6 +524,12 @@ paths:
           schema:
             type: string
             enum: [all, receipt, adjustment, checkout, import]
+        - name: type
+          in: query
+          description: Alias of `category` (單據類型). When both are sent, `category` wins.
+          schema:
+            type: string
+            enum: [all, receipt, adjustment, checkout, import]
         - name: includeCheckout
           in: query
           description: Only applies when `category` is omitted or `all`. `false` excludes sales/returns (`checkout_order`) before paging, so `total` and pages match. Ignored for a specific category.
@@ -511,6 +597,80 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/InventoryLogPage'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /inventory/logs/export:
+    get:
+      tags: [products]
+      operationId: exportInventoryLogs
+      summary: Export inventory log items as CSV
+      description: |
+        Same filters as `GET /inventory/logs` (`type` aliases `category`; `page` / `pageSize` are ignored).
+        UTF-8 CSV with BOM, `Content-Type: text/csv; charset=utf-8`,
+        `Content-Disposition: attachment; filename*=UTF-8''庫存異動紀錄_<YYYYMMDD-HHmm>.csv` (Asia/Taipei).
+        One row per log item. Header: 單據類型, 時間, 單號/訂單編號, 來源地點, 目的地點, SKU, 品名, 數量變化, 原因, 操作人.
+        單號/訂單編號 is the checkout order number; other documents leave it blank. See `prompts/exports/01-api-contract.md`.
+      parameters:
+        - name: category
+          in: query
+          schema:
+            type: string
+            enum: [all, receipt, adjustment, checkout, import]
+        - name: type
+          in: query
+          schema:
+            type: string
+            enum: [all, receipt, adjustment, checkout, import]
+        - name: includeCheckout
+          in: query
+          schema:
+            type: boolean
+            default: true
+        - name: storeName
+          in: query
+          schema:
+            type: string
+        - name: locationId
+          in: query
+          schema:
+            type: string
+        - name: productId
+          in: query
+          schema:
+            type: string
+        - name: keyword
+          in: query
+          schema:
+            type: string
+        - name: startDate
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: endDate
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: startBusinessDate
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: endBusinessDate
+          in: query
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: CSV attachment
+          content:
+            text/csv:
+              schema:
+                type: string
+                format: binary
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -831,6 +991,167 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  /checkout/orders/export:
+    get:
+      tags: [checkout]
+      operationId: exportCheckoutOrders
+      summary: Export sales orders or order lines as CSV
+      description: |
+        Same filters as `GET /checkout/orders`. `page` / `pageSize` are ignored.
+        `detail=false` (default): one row per order, filename prefix `銷售訂單`.
+        `detail=true`: one row per order line, filename prefix `訂單明細`.
+        UTF-8 CSV with BOM. Columns and labels are in `prompts/exports/01-api-contract.md`.
+        The order number is shown; internal ids are not.
+      parameters:
+        - name: detail
+          in: query
+          schema:
+            type: boolean
+            default: false
+        - name: customerId
+          in: query
+          schema:
+            type: string
+        - name: orderNumber
+          in: query
+          schema:
+            type: string
+        - name: productId
+          in: query
+          schema:
+            type: string
+        - name: keyword
+          in: query
+          schema:
+            type: string
+        - name: productKeyword
+          in: query
+          schema:
+            type: string
+        - name: startDate
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: endDate
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: businessDate
+          in: query
+          schema:
+            type: string
+            format: date
+          description: Taipei business day (YYYY-MM-DD). Same as `GET /checkout/orders`.
+        - name: minAmount
+          in: query
+          schema:
+            type: integer
+        - name: maxAmount
+          in: query
+          schema:
+            type: integer
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [all, completed, partially_refunded, refunded]
+        - name: storeName
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: CSV attachment
+          content:
+            text/csv:
+              schema:
+                type: string
+                format: binary
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /checkout/reports/daily/export:
+    get:
+      tags: [checkout]
+      operationId: exportDailyReport
+      summary: Export the reports-page daily summary as CSV
+      description: |
+        The reports page summarizes `GET /checkout/orders` in the browser. This file is that summary:
+        one row per Asia/Taipei business date. Same order filters, plus `paymentMethod`
+        (revenue and payment columns follow that tender; returns and cash stay on every matching order).
+        Filename prefix `每日報表`. See `prompts/exports/01-api-contract.md`.
+      parameters:
+        - name: paymentMethod
+          in: query
+          schema:
+            type: string
+            enum: [all, cash, bank_transfer_ctbc, bank_transfer_ubot, credit_card_physical, credit_card_online, line_pay, cod]
+        - name: customerId
+          in: query
+          schema:
+            type: string
+        - name: orderNumber
+          in: query
+          schema:
+            type: string
+        - name: productId
+          in: query
+          schema:
+            type: string
+        - name: keyword
+          in: query
+          schema:
+            type: string
+        - name: productKeyword
+          in: query
+          schema:
+            type: string
+        - name: startDate
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: endDate
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: businessDate
+          in: query
+          schema:
+            type: string
+            format: date
+          description: Taipei business day (YYYY-MM-DD). Same as `GET /checkout/orders`. Emits that day even when it has no orders.
+        - name: minAmount
+          in: query
+          schema:
+            type: integer
+        - name: maxAmount
+          in: query
+          schema:
+            type: integer
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [all, completed, partially_refunded, refunded]
+        - name: storeName
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: CSV attachment
+          content:
+            text/csv:
+              schema:
+                type: string
+                format: binary
+        '404':
+          $ref: '#/components/responses/NotFound'
+
   /checkout/orders/{orderId}:
     get:
       tags: [checkout]
@@ -971,6 +1292,35 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Customer'
+
+  /customers/export:
+    get:
+      tags: [customers]
+      operationId: exportCustomers
+      summary: Export the member list as CSV
+      description: |
+        Same filters as `GET /customers` (`page` / `pageSize` ignored). UTF-8 CSV with BOM.
+        Filename prefix `會員清單`.
+        Header: 姓名, 電話, 信箱, 會員等級, 累積消費, 備註, 建檔時間, 建檔人員, 更新時間, 更新人員.
+        Members have no points balance, so there is no 點數 column. 累積消費 is `totalSpent`.
+      parameters:
+        - name: keyword
+          in: query
+          schema:
+            type: string
+        - name: vipTier
+          in: query
+          schema:
+            type: string
+            enum: [ALL, normal, watch, blocked]
+      responses:
+        '200':
+          description: CSV attachment
+          content:
+            text/csv:
+              schema:
+                type: string
+                format: binary
 
   /customers/{customerId}:
     get:
@@ -1239,6 +1589,43 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/StoreProductPage'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /system/stores/{storeName}/products/export:
+    get:
+      tags: [system]
+      operationId: exportStoreProducts
+      summary: Export a store product list as CSV in the import's columns
+      description: |
+        Same filters as `GET /system/stores/{storeName}/products`. UTF-8 CSV with BOM.
+        Filename prefix `門市商品清單_{storeName}`.
+        Header: 商品編號, 商品名稱, 售價1, 條碼, 品牌, 是否庫存, 庫存量.
+        庫存量 is 0 because import adds quantity; re-importing the file does not change stock.
+        Pass `inList=true` to export only products already on the list.
+        See `prompts/exports/01-api-contract.md`.
+      parameters:
+        - name: storeName
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: keyword
+          in: query
+          schema:
+            type: string
+        - name: inList
+          in: query
+          schema:
+            type: boolean
+      responses:
+        '200':
+          description: CSV attachment
+          content:
+            text/csv:
+              schema:
+                type: string
+                format: binary
         '404':
           $ref: '#/components/responses/NotFound'
 

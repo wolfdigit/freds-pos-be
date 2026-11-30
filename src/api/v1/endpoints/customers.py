@@ -13,6 +13,7 @@ from src.schemas.customer import (
     UpdateCustomerRequest,
 )
 from src.schemas.inventory import OkResponse
+from src.services.csv_exports import export_customers
 from src.services.customer_service import CustomerService
 
 router = APIRouter()
@@ -47,6 +48,21 @@ def search_customers(
         page=page,
         page_size=pageSize,
     )
+
+
+@router.get(
+    "/export",
+    summary="Export customers as CSV",
+)
+def export_customer_list(
+    keyword: Optional[str] = Query(None, description="Name / phone / email fragment"),
+    vipTier: Optional[VipTierQuery] = Query(None, description="VipTier or ALL"),
+    db: Session = Depends(get_db),
+    _user=Depends(require_business_user),
+):
+    """Same filters as GET /customers. page and pageSize are ignored. Members have no points balance."""
+    vip_tier = vipTier.value if vipTier is not None else None
+    return export_customers(db, keyword=keyword, vip_tier=vip_tier)
 
 
 @router.post(

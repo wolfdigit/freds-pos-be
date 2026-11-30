@@ -15,6 +15,7 @@ from src.schemas.checkout import (
     UpdateOrderPaymentsRequest,
 )
 from src.services.checkout_service import CheckoutService
+from src.services.csv_exports import export_daily_report, export_orders
 
 router = APIRouter()
 
@@ -24,6 +25,17 @@ class OrderStatusQuery(str, Enum):
     completed = OrderStatus.COMPLETED.value
     partially_refunded = OrderStatus.PARTIALLY_REFUNDED.value
     refunded = OrderStatus.REFUNDED.value
+
+
+class PaymentMethodQuery(str, Enum):
+    all = "all"
+    cash = "cash"
+    bank_transfer_ctbc = "bank_transfer_ctbc"
+    bank_transfer_ubot = "bank_transfer_ubot"
+    credit_card_physical = "credit_card_physical"
+    credit_card_online = "credit_card_online"
+    line_pay = "line_pay"
+    cod = "cod"
 
 
 @router.post(
@@ -92,6 +104,97 @@ def search_checkout_orders(
         page_size=pageSize,
         store_name=storeName,
         business_date=businessDate,
+    )
+
+
+@router.get(
+    "/orders/export",
+    summary="Export checkout orders as CSV",
+)
+def export_checkout_orders(
+    customerId: Optional[str] = Query(None),
+    orderNumber: Optional[str] = Query(None),
+    productId: Optional[str] = Query(None),
+    keyword: Optional[str] = Query(None),
+    productKeyword: Optional[str] = Query(None),
+    startDate: Optional[datetime] = Query(None),
+    endDate: Optional[datetime] = Query(None),
+    businessDate: Optional[date] = Query(
+        None,
+        description="Taipei business day (YYYY-MM-DD). Same as GET /checkout/orders.",
+    ),
+    minAmount: Optional[int] = Query(None),
+    maxAmount: Optional[int] = Query(None),
+    status_filter: Optional[OrderStatusQuery] = Query(None, alias="status"),
+    storeName: Optional[str] = Query(None),
+    detail: bool = Query(False, description="true: one row per order line (訂單明細)"),
+    db: Session = Depends(get_db),
+    _user=Depends(require_business_user),
+):
+    """Same filters as GET /checkout/orders. page, pageSize, limit, offset and cursor are ignored."""
+    status_value = status_filter.value if status_filter is not None else None
+    return export_orders(
+        db,
+        detail=detail,
+        customer_id=customerId,
+        order_number=orderNumber,
+        product_id=productId,
+        keyword=keyword,
+        product_keyword=productKeyword,
+        start_date=startDate,
+        end_date=endDate,
+        business_date=businessDate,
+        min_amount=minAmount,
+        max_amount=maxAmount,
+        status=status_value,
+        store_name=storeName,
+    )
+
+
+@router.get(
+    "/reports/daily/export",
+    summary="Export the daily report summary as CSV",
+)
+def export_daily_summary(
+    customerId: Optional[str] = Query(None),
+    orderNumber: Optional[str] = Query(None),
+    productId: Optional[str] = Query(None),
+    keyword: Optional[str] = Query(None),
+    productKeyword: Optional[str] = Query(None),
+    startDate: Optional[datetime] = Query(None),
+    endDate: Optional[datetime] = Query(None),
+    businessDate: Optional[date] = Query(
+        None,
+        description="Taipei business day (YYYY-MM-DD). Same as GET /checkout/orders. Emits that day even when it has no orders.",
+    ),
+    minAmount: Optional[int] = Query(None),
+    maxAmount: Optional[int] = Query(None),
+    status_filter: Optional[OrderStatusQuery] = Query(None, alias="status"),
+    storeName: Optional[str] = Query(None),
+    paymentMethod: Optional[PaymentMethodQuery] = Query(
+        None,
+        description="Same client-side filter as the reports page. Revenue uses orders with this tender; returns and cash stay whole-period.",
+    ),
+    db: Session = Depends(get_db),
+    _user=Depends(require_business_user),
+):
+    """Daily summary rows the reports page computes from GET /checkout/orders."""
+    status_value = status_filter.value if status_filter is not None else None
+    return export_daily_report(
+        db,
+        payment_method=paymentMethod.value if paymentMethod is not None else None,
+        customer_id=customerId,
+        order_number=orderNumber,
+        product_id=productId,
+        keyword=keyword,
+        product_keyword=productKeyword,
+        start_date=startDate,
+        end_date=endDate,
+        business_date=businessDate,
+        min_amount=minAmount,
+        max_amount=maxAmount,
+        status=status_value,
+        store_name=storeName,
     )
 
 

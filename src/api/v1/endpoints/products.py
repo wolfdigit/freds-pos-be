@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 
 from src.api.deps import get_db, require_business_user
 from src.schemas.product import CreateProductRequest, Product, ProductPage, UpdateProductRequest
+from src.services.csv_exports import export_products
 from src.services.product_service import ProductService, StockFilters
 
 router = APIRouter()
@@ -94,6 +95,52 @@ def search_products(
         page=page,
         page_size=pageSize,
         **filters,
+    )
+
+
+@router.get(
+    "/export",
+    summary="Export the product inventory list as CSV",
+)
+def export_product_inventory(
+    keyword: Optional[str] = Query(None, description="SKU / barcode / name / brand"),
+    scale: Optional[str] = Query(None, description="ModelScale or ALL"),
+    brand: Optional[str] = Query(None, description="Brand filter, or ALL"),
+    barcode: Optional[str] = Query(None, description="Exact barcode match"),
+    inInventoryOnly: bool = Query(False, description="Only products with totalInventory > 0"),
+    loginStoreQuantityMin: Optional[int] = Query(None),
+    loginStoreQuantityMax: Optional[int] = Query(None),
+    locationId: Optional[str] = Query(None),
+    locationQuantityMin: Optional[int] = Query(None),
+    locationQuantityMax: Optional[int] = Query(None),
+    totalInventoryMin: Optional[int] = Query(None),
+    totalInventoryMax: Optional[int] = Query(None),
+    allProducts: bool = Query(False),
+    storeName: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+    user=Depends(require_business_user),
+):
+    """Same filters as GET /products. page and pageSize are ignored. One column per location, then 合計."""
+    stock = StockFilters(
+        login_store_min=loginStoreQuantityMin,
+        login_store_max=loginStoreQuantityMax,
+        location_id=(locationId or "").strip() or None,
+        location_min=locationQuantityMin,
+        location_max=locationQuantityMax,
+        total_min=totalInventoryMin,
+        total_max=totalInventoryMax,
+    )
+    return export_products(
+        db,
+        login_store=user.store_name,
+        store_name=storeName,
+        keyword=keyword,
+        scale=scale,
+        brand=brand,
+        barcode=barcode,
+        in_inventory_only=inInventoryOnly,
+        stock=stock,
+        all_products=allProducts,
     )
 
 

@@ -23,6 +23,7 @@ from src.schemas.inventory import (
     UpdateInventoryLocationRequest,
 )
 from src.services.auth_service import Principal
+from src.services.csv_exports import export_inventory_logs
 from src.services.inventory_service import InventoryService
 
 router = APIRouter()
@@ -129,6 +130,15 @@ def create_receipt(
     return InventoryService(db).create_receipt(body, operator_name=user.name)
 
 
+def _resolved_log_category(
+    category: Optional[InventoryLogCategoryQuery],
+    type_filter: Optional[InventoryLogCategoryQuery],
+) -> Optional[str]:
+    """`type` is an alias of `category` (單據類型). When both are sent, category wins."""
+    chosen = category if category is not None else type_filter
+    return chosen.value if chosen is not None else None
+
+
 @router.get(
     "/logs",
     response_model=InventoryLogPage,
@@ -139,6 +149,11 @@ def search_inventory_logs(
     category: Optional[InventoryLogCategoryQuery] = Query(
         None,
         description="Operation category: all | receipt | adjustment (includes transfers) | checkout | import",
+    ),
+    type_filter: Optional[InventoryLogCategoryQuery] = Query(
+        None,
+        alias="type",
+        description="Alias of category (單據類型). When both are sent, category wins.",
     ),
     includeCheckout: bool = Query(
         True,
@@ -167,7 +182,7 @@ def search_inventory_logs(
     _user: Principal = Depends(require_business_user),
 ):
     return InventoryService(db).search_logs(
-        category=category.value if category is not None else None,
+        category=_resolved_log_category(category, type_filter),
         include_checkout=includeCheckout,
         store_name=storeName,
         location_id=locationId,
@@ -179,4 +194,39 @@ def search_inventory_logs(
         end_business_date=endBusinessDate,
         page=page,
         page_size=pageSize,
+    )
+
+
+@router.get(
+    "/logs/export",
+    summary="Export inventory logs as CSV",
+)
+def export_inventory_log_items(
+    category: Optional[InventoryLogCategoryQuery] = Query(None),
+    type_filter: Optional[InventoryLogCategoryQuery] = Query(None, alias="type"),
+    includeCheckout: bool = Query(True),
+    storeName: Optional[str] = Query(None),
+    locationId: Optional[str] = Query(None),
+    productId: Optional[str] = Query(None),
+    keyword: Optional[str] = Query(None),
+    startDate: Optional[datetime] = Query(None),
+    endDate: Optional[datetime] = Query(None),
+    startBusinessDate: Optional[date] = Query(None),
+    endBusinessDate: Optional[date] = Query(None),
+    db: Session = Depends(get_db),
+    _user: Principal = Depends(require_business_user),
+):
+    """Same filters as GET /inventory/logs, one row per log item. page and pageSize are ignored."""
+    return export_inventory_logs(
+        db,
+        category=_resolved_log_category(category, type_filter),
+        include_checkout=includeCheckout,
+        store_name=storeName,
+        location_id=locationId,
+        product_id=productId,
+        keyword=keyword,
+        start_date=startDate,
+        end_date=endDate,
+        start_business_date=startBusinessDate,
+        end_business_date=endBusinessDate,
     )

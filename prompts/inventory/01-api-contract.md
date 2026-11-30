@@ -118,6 +118,7 @@ Unified paginated operation log replacing `GET /inventory/movements`, `GET /inve
 
 Filters:
 - `category`: `all` | `receipt` | `adjustment` (includes `adjustment` and `transfer`) | `checkout` (`checkout_order`) | `import` (store product import)
+- `type`: alias of `category`. When both are sent, `category` wins
 - `includeCheckout` (default `true`): only with `category` omitted or `all`; `false` excludes sales/returns (`checkout_order`) before paging
 - `storeName`: operations touching any of this store's 3 bound locations (`inventoryLocationId`, `returnedInventoryLocationId`, `preorderInventoryLocationId`); blank = all; unknown store = `404` `STORE_NOT_FOUND`
 - `locationId`: operations touching this location (full `items[].changes[]` across all locations in the operation are still returned)
@@ -128,6 +129,8 @@ Filters:
 - `page` (default 1), `pageSize` (default 20, max 100)
 
 Each `InventoryLog` carries `id`, `category`, `sourceType` (`receipt` | `adjustment` | `transfer` | `checkout_order` | `import`), `createdAt`, `operatorName`, `totalQtyChange`, `note`, `orderNumber`, `branchName`, `supplier`, and `items[]`.
+
+`GET /inventory/logs/export` writes those items as CSV. See [`../exports/01-api-contract.md`](../exports/01-api-contract.md).
 
 ## Checkout stock
 
