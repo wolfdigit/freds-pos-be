@@ -1,8 +1,9 @@
-from datetime import datetime
 from enum import Enum
 from typing import List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from src.core.timeutil import UtcDateTime
 
 
 class ModelScale(str, Enum):
@@ -56,9 +57,9 @@ class Product(BaseModel):
     note: Optional[str] = None
     status: ProductStatus = ProductStatus.ACTIVE
     deleted: bool = False
-    created_at: Optional[datetime] = Field(None, alias="createdAt")
+    created_at: Optional[UtcDateTime] = Field(None, alias="createdAt")
     created_by: Optional[str] = Field(None, alias="createdBy")
-    updated_at: Optional[datetime] = Field(None, alias="updatedAt")
+    updated_at: Optional[UtcDateTime] = Field(None, alias="updatedAt")
     updated_by: Optional[str] = Field(None, alias="updatedBy")
 
 

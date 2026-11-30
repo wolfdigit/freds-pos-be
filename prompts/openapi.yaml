@@ -472,11 +472,25 @@ paths:
           schema:
             type: string
             format: date-time
+          description: Inclusive lower bound (ISO 8601). A value without an offset is treated as UTC.
         - name: endDate
           in: query
           schema:
             type: string
             format: date-time
+          description: Exclusive upper bound (ISO 8601). A value without an offset is treated as UTC.
+        - name: startBusinessDate
+          in: query
+          schema:
+            type: string
+            format: date
+          description: Taipei business day (YYYY-MM-DD), inclusive. createdAt >= that day 00:00 Asia/Taipei.
+        - name: endBusinessDate
+          in: query
+          schema:
+            type: string
+            format: date
+          description: Taipei business day (YYYY-MM-DD), inclusive. createdAt < the next day 00:00 Asia/Taipei.
         - name: page
           in: query
           schema:
@@ -686,14 +700,20 @@ paths:
           in: query
           schema:
             type: string
-            format: date
-          description: Start date (YYYY-MM-DD)
+            format: date-time
+          description: Inclusive lower bound on createdAt (ISO 8601). A value without an offset is treated as UTC.
         - name: endDate
           in: query
           schema:
             type: string
+            format: date-time
+          description: Exclusive upper bound on createdAt (ISO 8601). A value without an offset is treated as UTC.
+        - name: businessDate
+          in: query
+          schema:
+            type: string
             format: date
-          description: End date (YYYY-MM-DD)
+          description: Taipei business day (YYYY-MM-DD). createdAt in [that day 00:00 Asia/Taipei, next day 00:00 Asia/Taipei). ANDed with startDate/endDate. Used by the daily report.
         - name: status
           in: query
           schema:

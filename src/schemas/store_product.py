@@ -1,7 +1,8 @@
-from datetime import datetime
 from typing import List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from src.core.timeutil import UtcDateTime
 
 # 一次存檔最多變更的商品數（加入 + 移出）。
 MAX_STORE_PRODUCT_BATCH = 2000
@@ -21,7 +22,7 @@ class StoreProductItem(BaseModel):
     list_price: int = Field(..., alias="listPrice")
     image_url: Optional[str] = Field(None, alias="imageUrl")
     in_list: bool = Field(..., alias="inList")
-    added_at: Optional[datetime] = Field(None, alias="addedAt")
+    added_at: Optional[UtcDateTime] = Field(None, alias="addedAt")
     added_by: Optional[str] = Field(None, alias="addedBy")
 
 

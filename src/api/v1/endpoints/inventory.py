@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from enum import Enum
 from typing import List, Optional
 
@@ -153,6 +153,14 @@ def search_inventory_logs(
     keyword: Optional[str] = Query(None),
     startDate: Optional[datetime] = Query(None),
     endDate: Optional[datetime] = Query(None),
+    startBusinessDate: Optional[date] = Query(
+        None,
+        description="Taipei business day (YYYY-MM-DD), inclusive: createdAt >= that day 00:00 Asia/Taipei",
+    ),
+    endBusinessDate: Optional[date] = Query(
+        None,
+        description="Taipei business day (YYYY-MM-DD), inclusive: createdAt < the next day 00:00 Asia/Taipei",
+    ),
     page: int = Query(1, ge=1),
     pageSize: int = Query(20, ge=1, le=100),
     db: Session = Depends(get_db),
@@ -167,6 +175,8 @@ def search_inventory_logs(
         keyword=keyword,
         start_date=startDate,
         end_date=endDate,
+        start_business_date=startBusinessDate,
+        end_business_date=endBusinessDate,
         page=page,
         page_size=pageSize,
     )

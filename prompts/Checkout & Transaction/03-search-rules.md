@@ -35,8 +35,9 @@ Adding to the cart, changing quantity, switching SKU, and manual price stay in `
 | `productId` | A line `product_id` equals |
 | `keyword` | `order_number`, `customer_name`, or `customer_phone` contains the trimmed text. Phone also tries the canonical form (strip spaces, hyphens, parentheses), same idea as customer search. Null name or phone does not match that branch. There is no invoice number to match. |
 | `productKeyword` | A line `name` contains (case-insensitive), or a line `sku` contains after `normalizeSku` on both sides when the normalized query is non-empty |
-| `startDate` | `created_at >=` |
-| `endDate` | `created_at <` |
+| `startDate` | `created_at >=` (converted to UTC; no offset = UTC) |
+| `endDate` | `created_at <` (converted to UTC; no offset = UTC) |
+| `businessDate` | `created_at` in [that day 00:00 `Asia/Taipei`, next day 00:00 `Asia/Taipei`). Uses `created_at`, not the `business_date` column |
 | `minAmount` / `maxAmount` | Inclusive bounds on `total_amount` |
 | `storeName` | `branch_id` equals this store (the login store at checkout; a return counts toward the store that processed it). Blank = all stores. Unknown store → `404 STORE_NOT_FOUND` |
 | `status` | Exact, unless missing or `all` |

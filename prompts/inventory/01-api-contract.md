@@ -123,7 +123,8 @@ Filters:
 - `locationId`: operations touching this location (full `items[].changes[]` across all locations in the operation are still returned)
 - `productId`: operations touching this product (full operation items are still returned)
 - `keyword`: case-insensitive match on SKU, normalized SKU, product name, barcode, brand, `orderNumber`, `branchName`, `supplier`, `note`/`reason`, `operatorName`, or `sourceId`
-- `startDate` (`>=`), `endDate` (`<`)
+- `startDate` (`>=`), `endDate` (`<`); ISO 8601, converted to UTC (no offset = UTC)
+- `startBusinessDate`, `endBusinessDate` (`YYYY-MM-DD`, both inclusive): Taipei business days, `>=` start day 00:00 `Asia/Taipei` and `<` the day after the end day 00:00 `Asia/Taipei`
 - `page` (default 1), `pageSize` (default 20, max 100)
 
 Each `InventoryLog` carries `id`, `category`, `sourceType` (`receipt` | `adjustment` | `transfer` | `checkout_order` | `import`), `createdAt`, `operatorName`, `totalQtyChange`, `note`, `orderNumber`, `branchName`, `supplier`, and `items[]`.

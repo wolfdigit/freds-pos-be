@@ -5,9 +5,8 @@ import json
 import re
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime
 from typing import List, Optional, Sequence
-from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
@@ -15,6 +14,7 @@ from sqlalchemy.orm import Session, selectinload
 from sqlalchemy.sql.elements import ColumnElement
 
 from src.core.exceptions import BusinessException
+from src.core.timeutil import TAIPEI, taipei_day_range, utc_bound, utc_now
 from src.models.checkout import (
     CheckoutOrder,
     CheckoutOrderItem,
@@ -44,7 +44,6 @@ from src.services.customer_service import canonicalize_phone
 from src.services.inventory_service import apply_checkout_stock, lock_checkout_store
 from src.services.product_service import normalize_sku
 
-TAIPEI = ZoneInfo("Asia/Taipei")
 # 指向 product.id 的外鍵。結帳寫入時撞到它，代表商品在檢查之後已不存在。
 PRODUCT_FKS = (
     "product_inventory_product_id_fkey",
@@ -192,11 +191,6 @@ def _to_order_schema(order: CheckoutOrder) -> CheckoutOrderSchema:
     )
 
 
-def _as_utc(value: datetime) -> datetime:
-    # SQLite 讀回來沒有時區；寫入時一律是 UTC。
-    return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
-
-
 def _change_lines(raw: str) -> List[PaymentChangeLine]:
     return [PaymentChangeLine(**line) for line in json.loads(raw)]
 
@@ -204,7 +198,7 @@ def _change_lines(raw: str) -> List[PaymentChangeLine]:
 def _to_change_schema(change: CheckoutPaymentChange) -> PaymentChange:
     return PaymentChange(
         id=change.id,
-        changedAt=_as_utc(change.changed_at),
+        changedAt=change.changed_at,
         changedBy=change.changed_by_name,
         changedByAccountId=change.changed_by_account_id,
         storeName=change.store_name,
@@ -333,6 +327,7 @@ class CheckoutService:
         page: int,
         page_size: int,
         store_name: Optional[str] = None,
+        business_date: Optional[date] = None,
     ) -> CheckoutOrderSearchResponse:
         stmt = select(CheckoutOrder)
         store = (store_name or "").strip()
@@ -359,10 +354,19 @@ class CheckoutService:
             )
         if status and status != "all":
             stmt = stmt.where(CheckoutOrder.status == status)
-        if start_date is not None:
-            stmt = stmt.where(CheckoutOrder.created_at >= start_date)
-        if end_date is not None:
-            stmt = stmt.where(CheckoutOrder.created_at < end_date)
+        start_utc = utc_bound(start_date)
+        end_utc = utc_bound(end_date)
+        if start_utc is not None:
+            stmt = stmt.where(CheckoutOrder.created_at >= start_utc)
+        if end_utc is not None:
+            stmt = stmt.where(CheckoutOrder.created_at < end_utc)
+        if business_date is not None:
+            # 營業日固定台北：用 created_at 的台北日界篩選，不依賴 business_date 欄位。
+            day_start, day_end = taipei_day_range(business_date)
+            stmt = stmt.where(
+                CheckoutOrder.created_at >= day_start,
+                CheckoutOrder.created_at < day_end,
+            )
         if min_amount is not None:
             stmt = stmt.where(CheckoutOrder.total_amount >= min_amount)
         if max_amount is not None:
@@ -466,7 +470,7 @@ class CheckoutService:
             payment.name = payment_name(new_type, payment.amount)
         after = _payment_snapshot(payments)
 
-        now = datetime.now(timezone.utc)
+        now = utc_now()
         operator = (principal.name or "").strip() or principal.email
         self.db.add(
             CheckoutPaymentChange(
@@ -696,8 +700,9 @@ class CheckoutService:
         total_amount = items_subtotal + data.shipping_fee
         self._check_payments(data.payments, total_amount)
 
-        now = datetime.now(timezone.utc)
-        now_taipei = datetime.now(TAIPEI)
+        # 只讀一次時鐘：created_at、單號與營業日都來自同一個時間點。
+        now = utc_now()
+        now_taipei = now.astimezone(TAIPEI)
         business_date = now_taipei.date()
         order_id = _new_id("ord")
         self._last_order_id = order_id

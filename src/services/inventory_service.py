@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Dict, List, Optional, Sequence
 
 from sqlalchemy import and_, case, func, or_, select, update
@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
 
 from src.core.exceptions import BusinessException
+from src.core.timeutil import taipei_day_start, utc_bound
 from src.models.checkout import CheckoutOrder
 from src.models.location import InventoryLocation, InventoryMovement, InventoryReceipt
 from src.models.product import Product, ProductInventory
@@ -285,14 +286,6 @@ def _require_product(db: Session, product_id: str) -> Product:
 def _contains_ci(column: ColumnElement, value: str) -> ColumnElement:
     escaped = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     return func.lower(column).like(f"%{escaped.lower()}%", escape="\\")
-
-
-def _utc_bound(dt: Optional[datetime]) -> Optional[datetime]:
-    if dt is None:
-        return None
-    if dt.tzinfo is not None:
-        return dt.astimezone(timezone.utc)
-    return dt.replace(tzinfo=timezone.utc)
 
 
 def _format_summary_text(changes: Sequence[InventoryLocationChange]) -> str:
@@ -951,6 +944,8 @@ class InventoryService:
         keyword: Optional[str] = None,
         start_date: Optional[datetime] = None,
         end_date: Optional[datetime] = None,
+        start_business_date: Optional[date] = None,
+        end_business_date: Optional[date] = None,
         page: int = 1,
         page_size: int = 20,
     ) -> InventoryLogPage:
@@ -1027,12 +1022,17 @@ class InventoryService:
                 func.max(case((InventoryMovement.product_id == prod_text, 1), else_=0)) == 1
             )
 
-        start_utc = _utc_bound(start_date)
-        end_utc = _utc_bound(end_date)
+        start_utc = utc_bound(start_date)
+        end_utc = utc_bound(end_date)
         if start_utc is not None:
             stmt = stmt.having(op_created_at >= start_utc)
         if end_utc is not None:
             stmt = stmt.having(op_created_at < end_utc)
+        # 營業日固定台北：起日台北 00:00（含）到迄日隔天台北 00:00（不含）。
+        if start_business_date is not None:
+            stmt = stmt.having(op_created_at >= taipei_day_start(start_business_date))
+        if end_business_date is not None:
+            stmt = stmt.having(op_created_at < taipei_day_start(end_business_date + timedelta(days=1)))
 
         if kw_text:
             alnum = "".join(ch for ch in kw_text if ch.isalnum())
