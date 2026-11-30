@@ -72,8 +72,6 @@ A migration converts existing `credit_card` rows to `credit_card_physical` (and 
 | `type` | `PaymentMethodType` | Writable and stored values are listed above. |
 | `name` | string | Required. Display name, such as `現金`. |
 | `amount` | integer | This tender's applied amount. Negative on a refund tender. |
-| `tenderedCash` | integer | Optional. Cash notes received. |
-| `changeAmount` | integer | Optional. |
 | `transactionRef` | string | Optional. Card last-4 or transfer last-5. |
 
 The server stores these fields and returns them on the order. There is no invoice on the request or the response.
@@ -103,7 +101,7 @@ Do not rely on a lookup before insert. Two requests can both miss that lookup an
 
 **Item request fields:** `productId`, `quantity`, `unitPrice`, `isManualPrice`, `priceDiffReason`, `pointsDiscountApplied`, `preorderPickup`, `originalOrderId`, `originalOrderItemId`, `restock`, `returnReason`.
 
-**Payment request fields:** `type`, `name`, `amount`, and optionally `tenderedCash`, `changeAmount`, `transactionRef`.
+**Payment request fields:** `type`, `name`, `amount`, and optionally `transactionRef`. 收現與找零不記錄（欄位已由 migration `c9a3e5f71d24` 移除）。
 
 `pointsDiscountApplied` defaults to false. There is no line `pointsDiscountAmount`.
 

@@ -17,7 +17,7 @@ The counter, return search, and mock checkout follow this contract. The HTTP ada
 - `customerId` only (server copies name and phone)
 - Line `productId`, `quantity`, `isManualPrice`, `unitPrice` (required if manual), `priceDiffReason`, and for returns `originalOrderId` + `originalOrderItemId` equal to the server line `id`.
 - On a line, `pointsDiscountApplied` when that unit uses the points exchange (up to NT$360 off, floored at 0). Split one unit onto its own line with `quantity: 1` and the already-reduced `unitPrice`. At most once per product. Several different products may each be flagged. Only with a bound member.
-- `shippingFee`, `payments` (`type`, `name`, `amount`, and when present `tenderedCash`, `changeAmount`, `transactionRef`), `note`
+- `shippingFee`, `payments` (`type`, `name`, `amount`, and when present `transactionRef`), `note`
 - Header `X-Idempotency-Key`. A retried submit reuses the same key. The server replays the stored order when that key was already inserted.
 
 Stop sending fields the server ignores for non-manual lines as if they were authoritative. The response `originalPrice`, `subtotal`, and `totalAmount` replace client estimates.

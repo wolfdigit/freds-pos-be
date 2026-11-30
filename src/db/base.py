@@ -2,7 +2,7 @@
 from src.db.base_class import Base  # noqa: F401
 from src.models.product import Product, ProductInventory  # noqa: F401
 from src.models.customer import Customer  # noqa: F401
-from src.models.checkout import CheckoutOrder, CheckoutOrderItem, CheckoutPayment  # noqa: F401
+from src.models.checkout import CheckoutOrder, CheckoutOrderItem, CheckoutPayment, CheckoutPaymentChange  # noqa: F401
 from src.models.location import (  # noqa: F401
     InventoryLocation,
     InventoryMovement,
