@@ -944,6 +944,7 @@ class InventoryService:
         self,
         *,
         category: Optional[str] = None,
+        include_checkout: bool = True,
         store_name: Optional[str] = None,
         location_id: Optional[str] = None,
         product_id: Optional[str] = None,
@@ -970,6 +971,9 @@ class InventoryService:
                 stmt = stmt.where(InventoryMovement.source_type == "checkout_order")
             elif cat == "import":
                 stmt = stmt.where(InventoryMovement.source_type == "import")
+        elif not include_checkout:
+            # 「全部類型」不含銷售／退貨：在分頁與 total 之前就排除結帳異動。
+            stmt = stmt.where(InventoryMovement.source_type != "checkout_order")
 
         store_text = (store_name or "").strip()
         store_loc_ids: Optional[set[str]] = None

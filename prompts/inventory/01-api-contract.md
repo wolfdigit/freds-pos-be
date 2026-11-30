@@ -118,6 +118,7 @@ Unified paginated operation log replacing `GET /inventory/movements`, `GET /inve
 
 Filters:
 - `category`: `all` | `receipt` | `adjustment` (includes `adjustment` and `transfer`) | `checkout` (`checkout_order`) | `import` (store product import)
+- `includeCheckout` (default `true`): only with `category` omitted or `all`; `false` excludes sales/returns (`checkout_order`) before paging
 - `storeName`: operations touching any of this store's 3 bound locations (`inventoryLocationId`, `returnedInventoryLocationId`, `preorderInventoryLocationId`); blank = all; unknown store = `404` `STORE_NOT_FOUND`
 - `locationId`: operations touching this location (full `items[].changes[]` across all locations in the operation are still returned)
 - `productId`: operations touching this product (full operation items are still returned)

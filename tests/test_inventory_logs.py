@@ -209,6 +209,21 @@ def test_unified_logs_group_operations_and_support_all_filters(client, google_jw
     assert client.get("/api/v1/inventory/logs", params={"category": "receipt"}, headers=headers).json()["total"] == 1
     assert client.get("/api/v1/inventory/logs", params={"category": "checkout"}, headers=headers).json()["total"] == 2
 
+    # 全部類型不含銷售／退貨：排除兩張結帳單，分頁 total 也跟著變；指定類型時忽略這個參數
+    no_checkout = client.get("/api/v1/inventory/logs", params={"includeCheckout": "false"}, headers=headers).json()
+    assert no_checkout["total"] == 4
+    assert all(row["sourceType"] != "checkout_order" for row in no_checkout["items"])
+    no_checkout_all = client.get(
+        "/api/v1/inventory/logs", params={"category": "all", "includeCheckout": "false", "pageSize": 2, "page": 2}, headers=headers
+    ).json()
+    assert no_checkout_all["total"] == 4
+    assert [r["id"] for r in no_checkout_all["items"]] == [r["id"] for r in no_checkout["items"]][2:4]
+    assert (
+        client.get("/api/v1/inventory/logs", params={"category": "checkout", "includeCheckout": "false"}, headers=headers).json()["total"]
+        == 2
+    )
+    assert client.get("/api/v1/inventory/logs", params={"includeCheckout": "true"}, headers=headers).json()["total"] == 6
+
     # keyword 搜尋（無連字號 SKU、條碼、廠商、訂單號、備註、操作人、% 字面逃逸）
     assert client.get("/api/v1/inventory/logs", params={"keyword": "mgt001"}, headers=headers).json()["total"] == 5
     assert client.get("/api/v1/inventory/logs", params={"keyword": "000222"}, headers=headers).json()["total"] == 2

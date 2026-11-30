@@ -140,6 +140,10 @@ def search_inventory_logs(
         None,
         description="Operation category: all | receipt | adjustment (includes transfers) | checkout | import",
     ),
+    includeCheckout: bool = Query(
+        True,
+        description="Only when category is omitted or all: false excludes checkout sales/returns (checkout_order). Ignored for a specific category.",
+    ),
     storeName: Optional[str] = Query(
         None,
         description="Filter logs touching any of this store's 3 bound locations. Blank = all. Unknown store = 404 STORE_NOT_FOUND",
@@ -156,6 +160,7 @@ def search_inventory_logs(
 ):
     return InventoryService(db).search_logs(
         category=category.value if category is not None else None,
+        include_checkout=includeCheckout,
         store_name=storeName,
         location_id=locationId,
         product_id=productId,
