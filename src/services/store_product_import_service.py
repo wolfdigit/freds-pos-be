@@ -256,7 +256,7 @@ class StoreProductImportService:
         if self._is_blank(row):
             return result
 
-        errors: List[str] = []
+        errors: List[str] = [msg.strip()[:200] for msg in row.parse_errors if msg and msg.strip()]
         warnings: List[str] = []
 
         price, price_error = _int(row.list_price, "售價")

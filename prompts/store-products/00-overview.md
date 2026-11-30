@@ -55,7 +55,7 @@ Write responses are `{ storeName, productScope, changed, added, removed, listedT
 
 ## Excel import (new store)
 
-`POST /system/stores/{storeName}/products/import` with `{ dryRun, fileName?, overwriteExisting?, rows: [{ rowNumber, sku, name, listPrice, barcode, brand, isInventory, quantity, overwrite? }] }` (max 5000 rows). The FE reads 商品編號 / 商品名稱 / 售價 / 條碼 / 類別編號 / 是否庫存 / 庫存量 by header name, maps 類別編號 to a brand with Sheet 2 plus an editable table, and ignores the tax column.
+`POST /system/stores/{storeName}/products/import` with `{ dryRun, fileName?, overwriteExisting?, rows: [{ rowNumber, sku, name, listPrice, barcode, brand, isInventory, quantity, overwrite? }] }` (max 5000 rows). The FE reads the 「建檔」 sheet (POS vendor template) by header name: 商品編號 / 商品名稱 / 售價1 / 條碼 / 類別編號 / 是否庫存 / 庫存量; other columns (售價2–6, 成本, 稅, …) are ignored. 類別編號 maps to a brand through an optional separate category workbook (類別編號 / 類別名稱) plus an editable table. Rows without 商品編號 (template rows) are skipped. VLOOKUP misses ("X") and formulas without cached values are sent as `parseErrors` and become row errors.
 
 - `dryRun: true` previews; `dryRun: false` re-validates under the checkout lock order and writes everything in one transaction only when no row has an error (otherwise `200` with `committed: false`, nothing written).
 - Exact-`sku` match. Normalized-SKU or shared-barcode matches are warnings only. Duplicate SKU in the file, a deleted product's SKU, negative or non-integer price/quantity, `isInventory` other than 0/1 → row error. New products need name, brand, barcode and price; `scale` is `''`.

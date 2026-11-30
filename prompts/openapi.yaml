@@ -2683,6 +2683,11 @@ components:
           type: boolean
           nullable: true
           description: Per-row override of overwriteExisting.
+        parseErrors:
+          type: array
+          maxItems: 20
+          items: { type: string }
+          description: Problems the FE found while reading the sheet (e.g. VLOOKUP miss "X", formula without cached value). Each one is a row error.
 
     StoreProductImportRequest:
       type: object

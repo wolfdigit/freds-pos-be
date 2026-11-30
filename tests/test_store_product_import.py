@@ -253,3 +253,14 @@ def test_requires_login(client):
         f"/api/v1/system/stores/{TAINAN}/products/import", json={"dryRun": True, "rows": [_row(2, "A")]}
     )
     assert response.status_code == 401
+
+
+def test_parse_errors_from_the_fe_block_the_row(client, google_jwks):
+    staff, _shelf = _setup(client, google_jwks)
+    rows = [_row(2, "MISS-1", name="X", parseErrors=["查無商品資料（商品名稱為 X）"]), _row(3, "OK-2")]
+    body = _import(client, staff, rows, dry_run=False).json()
+    assert body["committed"] is False
+    result = _by_row(body)
+    assert result[2]["action"] == "error"
+    assert result[2]["errors"][0] == "查無商品資料（商品名稱為 X）"
+    assert result[3]["action"] == "create"

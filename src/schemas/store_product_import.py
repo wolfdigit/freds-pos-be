@@ -30,6 +30,8 @@ class StoreProductImportRow(BaseModel):
     quantity: CellValue = None
     # 單列覆蓋設定；沒給時用整批的 overwriteExisting。
     overwrite: Optional[bool] = None
+    # 前端解析時發現的問題（例如公式查無商品顯示「X」、公式沒有計算結果），一律當這一列的錯誤。
+    parse_errors: List[str] = Field(default_factory=list, alias="parseErrors", max_length=20)
 
 
 class StoreProductImportRequest(BaseModel):
