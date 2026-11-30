@@ -33,6 +33,7 @@ class InventoryLogCategoryQuery(str, Enum):
     receipt = "receipt"
     adjustment = "adjustment"
     checkout = "checkout"
+    import_ = "import"
 
 
 @router.get("/locations", response_model=List[InventoryLocationDto], response_model_by_alias=True)
@@ -137,7 +138,7 @@ def create_receipt(
 def search_inventory_logs(
     category: Optional[InventoryLogCategoryQuery] = Query(
         None,
-        description="Operation category: all | receipt | adjustment (includes transfers) | checkout",
+        description="Operation category: all | receipt | adjustment (includes transfers) | checkout | import",
     ),
     storeName: Optional[str] = Query(
         None,

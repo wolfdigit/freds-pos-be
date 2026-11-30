@@ -38,6 +38,7 @@ Rows stay in `store_product` when the store is switched back to `all`, so switch
 | `GET` | `/system/stores/{storeName}/products` | Any business user | `keyword`, `inList` (`true`/`false`/omit), `page`, `pageSize` (≤ 200). Searches the whole catalog and marks `inList`. |
 | `POST` | `/system/stores/{storeName}/products/batch` | Any business user | `{ add: [...], remove: [...] }`, sent once when the editor saves (存檔). One transaction. Ids already in the list (add) or not in it (remove) are skipped. An unknown or deleted `add` id → `404` `PRODUCT_NOT_FOUND`, nothing changes. `remove` accepts deleted products. Both empty, an id in both, or more than 2000 ids in total → `422`. |
 | `POST` | `/system/stores/{storeName}/products/copy` | Any business user | `{ sourceStoreName, replace? }`. Copies the source's listed, non-deleted products. `replace: true` also removes rows the source does not have. |
+| `POST` | `/system/stores/{storeName}/products/import` | Any business user | New-store Excel import (see below). |
 
 Write responses are `{ storeName, productScope, changed, added, removed, listedTotal }` (`changed = added + removed`). A missing store (target or copy source) is `404` `STORE_NOT_FOUND`, the same as the other store routes. `LOCATION_NOT_FOUND` is only for a missing inventory location. `StoreDto` (`GET /auth/stores`, `GET /system/stores`) includes `productScope`. `POST /system/stores` accepts an optional `productScope`.
 
@@ -50,4 +51,16 @@ Write responses are `{ storeName, productScope, changed, added, removed, listedT
 ## Not included
 
 - No select-all by brand or scale. The editor searches on the server and pages.
-- No CSV import yet.
+- No CSV import; the Excel import below is parsed on the FE.
+
+## Excel import (new store)
+
+`POST /system/stores/{storeName}/products/import` with `{ dryRun, fileName?, overwriteExisting?, rows: [{ rowNumber, sku, name, listPrice, barcode, brand, isInventory, quantity, overwrite? }] }` (max 5000 rows). The FE reads 商品編號 / 商品名稱 / 售價 / 條碼 / 類別編號 / 是否庫存 / 庫存量 by header name, maps 類別編號 to a brand with Sheet 2 plus an editable table, and ignores the tax column.
+
+- `dryRun: true` previews; `dryRun: false` re-validates under the checkout lock order and writes everything in one transaction only when no row has an error (otherwise `200` with `committed: false`, nothing written).
+- Exact-`sku` match. Normalized-SKU or shared-barcode matches are warnings only. Duplicate SKU in the file, a deleted product's SKU, negative or non-integer price/quantity, `isInventory` other than 0/1 → row error. New products need name, brand, barcode and price; `scale` is `''`.
+- Existing products are not overwritten unless `overwriteExisting` / row `overwrite`; `diffs` lists differing fields.
+- Every valid row joins the store list; the store's `productScope` becomes `list`.
+- `quantity` is added to the store's sellable location (`inventoryLocationId`). `isInventory = 0`, 0 or blank writes no stock.
+- Stock changes form one `GET /inventory/logs` document: `sourceType`/`category` `import`, id `imp-…` (`logId` in the response, null if no stock changed), note `匯入商品清單：{fileName}`.
+

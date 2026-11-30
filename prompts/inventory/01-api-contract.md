@@ -117,7 +117,7 @@ Each `changes[]` entry sets one location to `newQty`. `note` is optional; omitte
 Unified paginated operation log replacing `GET /inventory/movements`, `GET /inventory/adjustments/logs`, and `GET /inventory/receipts`. Groups `inventory_movement` rows by `(source_type, source_id)` newest first, returning product-grouped `items[].changes[]` (`oldQty`, `newQty`, `diff`).
 
 Filters:
-- `category`: `all` | `receipt` | `adjustment` (includes `adjustment` and `transfer`) | `checkout` (`checkout_order`)
+- `category`: `all` | `receipt` | `adjustment` (includes `adjustment` and `transfer`) | `checkout` (`checkout_order`) | `import` (store product import)
 - `storeName`: operations touching any of this store's 3 bound locations (`inventoryLocationId`, `returnedInventoryLocationId`, `preorderInventoryLocationId`); blank = all; unknown store = `404` `STORE_NOT_FOUND`
 - `locationId`: operations touching this location (full `items[].changes[]` across all locations in the operation are still returned)
 - `productId`: operations touching this product (full operation items are still returned)
@@ -125,7 +125,7 @@ Filters:
 - `startDate` (`>=`), `endDate` (`<`)
 - `page` (default 1), `pageSize` (default 20, max 100)
 
-Each `InventoryLog` carries `id`, `category`, `sourceType` (`receipt` | `adjustment` | `transfer` | `checkout_order`), `createdAt`, `operatorName`, `totalQtyChange`, `note`, `orderNumber`, `branchName`, `supplier`, and `items[]`.
+Each `InventoryLog` carries `id`, `category`, `sourceType` (`receipt` | `adjustment` | `transfer` | `checkout_order` | `import`), `createdAt`, `operatorName`, `totalQtyChange`, `note`, `orderNumber`, `branchName`, `supplier`, and `items[]`.
 
 ## Checkout stock
 

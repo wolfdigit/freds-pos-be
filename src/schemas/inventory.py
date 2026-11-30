@@ -6,8 +6,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 StoreBindingRole = Literal["normal", "returned", "preorder"]
 SystemLocationRole = Literal["company", "preorder", "defective"]
-InventoryLogCategory = Literal["receipt", "adjustment", "checkout"]
-InventoryLogSourceType = Literal["receipt", "adjustment", "transfer", "checkout_order"]
+InventoryLogCategory = Literal["receipt", "adjustment", "checkout", "import"]
+InventoryLogSourceType = Literal["receipt", "adjustment", "transfer", "checkout_order", "import"]
 
 
 class OkResponse(BaseModel):

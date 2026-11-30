@@ -19,6 +19,8 @@ from src.schemas.store_product import (
     StoreProductBatchRequest,
     StoreProductPage,
 )
+from src.schemas.store_product_import import StoreProductImportRequest, StoreProductImportResult
+from src.services.store_product_import_service import StoreProductImportService
 from src.services.store_product_service import StoreProductService
 from src.services.system_service import SystemService
 
@@ -108,6 +110,21 @@ def copy_store_products(
     user=Depends(require_business_user),
 ):
     return StoreProductService(db).copy_from(storeName, body, actor_name=user.name)
+
+
+@router.post(
+    "/stores/{storeName}/products/import",
+    response_model=StoreProductImportResult,
+    response_model_by_alias=True,
+)
+def import_store_products(
+    body: StoreProductImportRequest,
+    storeName: str = Path(...),
+    db: Session = Depends(get_db),
+    user=Depends(require_business_user),
+):
+    """匯入門市商品清單（開新門市用）。dryRun=true 只回預覽；false 時全部列都沒錯才整批寫入。"""
+    return StoreProductImportService(db).run(storeName, body, actor_name=user.name)
 
 
 @router.get("/oauth/accounts", response_model=List[OAuthAccountDto], response_model_by_alias=True)
