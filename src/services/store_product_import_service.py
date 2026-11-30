@@ -23,6 +23,7 @@ from src.models.system import StoreBranch, StoreProduct
 from src.schemas.common import BusinessErrorCode
 from src.schemas.store_product_import import (
     CellValue,
+    StoreProductImportBrand,
     StoreProductImportExisting,
     StoreProductImportRequest,
     StoreProductImportResult,
@@ -138,6 +139,7 @@ class StoreProductImportService:
             productScopeAfter="list" if (committed or data.dry_run) else scope_before,  # type: ignore[arg-type]
             logId=log_id,
             summary=self._summary(results),
+            brands=self._brands(results),
             rows=results,
         )
 
@@ -371,6 +373,28 @@ class StoreProductImportService:
         result.errors = errors
         result.warnings = warnings
         result.action = "error" if errors else action  # type: ignore[assignment]
+        return result
+
+    def _brands(self, rows: List[StoreProductImportRowResult]) -> List[StoreProductImportBrand]:
+        wanted = sorted({r.brand for r in rows if r.brand and r.action != "skip"})
+        if not wanted:
+            return []
+        existing = sorted(
+            {b for b in self.db.scalars(select(Product.brand).where(Product.status != "deleted").distinct()).all() if b}
+        )
+
+        def key(value: str) -> str:
+            return "".join(ch for ch in value.lower() if ch.isalnum())
+
+        result: List[StoreProductImportBrand] = []
+        for brand in wanted:
+            k = key(brand)
+            suggestions = [
+                b
+                for b in existing
+                if b != brand and k and key(b) and (key(b) == k or key(b) in k or k in key(b))
+            ]
+            result.append(StoreProductImportBrand(brand=brand, exists=brand in existing, suggestions=suggestions[:5]))
         return result
 
     @staticmethod

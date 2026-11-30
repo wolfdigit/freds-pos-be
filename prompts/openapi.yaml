@@ -2813,6 +2813,18 @@ components:
             listAdded: { type: integer }
             stockRows: { type: integer }
             totalQuantity: { type: integer }
+        brands:
+          type: array
+          description: Brands used by the file, whether each exists, and similar existing brands (case/space/symbol-insensitive or containing).
+          items:
+            type: object
+            required: [brand, exists, suggestions]
+            properties:
+              brand: { type: string }
+              exists: { type: boolean }
+              suggestions:
+                type: array
+                items: { type: string }
         rows:
           type: array
           items:

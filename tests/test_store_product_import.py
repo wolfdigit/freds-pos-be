@@ -264,3 +264,15 @@ def test_parse_errors_from_the_fe_block_the_row(client, google_jwks):
     assert result[2]["action"] == "error"
     assert result[2]["errors"][0] == "查無商品資料（商品名稱為 X）"
     assert result[3]["action"] == "create"
+
+
+def test_brand_suggestions_are_case_insensitive(client, google_jwks):
+    staff, _shelf = _setup(client, google_jwks)
+    _create(client, staff, "E-1", brand="Mini GT")
+    _create(client, staff, "E-2", brand="KAIDO HOUSE")
+    rows = [_row(2, "N-1", brand="MINI GT"), _row(3, "N-2", brand="Kaido"), _row(4, "N-3", brand="Mini GT")]
+    body = _import(client, staff, rows).json()
+    brands = {b["brand"]: b for b in body["brands"]}
+    assert brands["MINI GT"] == {"brand": "MINI GT", "exists": False, "suggestions": ["Mini GT"]}
+    assert brands["Kaido"]["suggestions"] == ["KAIDO HOUSE"]
+    assert brands["Mini GT"]["exists"] is True and brands["Mini GT"]["suggestions"] == []

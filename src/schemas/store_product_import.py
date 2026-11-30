@@ -95,6 +95,16 @@ class StoreProductImportSummary(BaseModel):
     total_quantity: int = Field(..., alias="totalQuantity")
 
 
+class StoreProductImportBrand(BaseModel):
+    """檔案用到的品牌：是否已存在，以及寫法相近（不分大小寫、忽略空白符號、互相包含）的既有品牌。"""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    brand: str
+    exists: bool
+    suggestions: List[str] = Field(default_factory=list)
+
+
 class StoreProductImportResult(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
@@ -111,4 +121,5 @@ class StoreProductImportResult(BaseModel):
     # 庫存異動紀錄的單據 id（source_type = import）；沒有任何庫存異動時為 null。
     log_id: Optional[str] = Field(None, alias="logId")
     summary: StoreProductImportSummary
+    brands: List[StoreProductImportBrand] = Field(default_factory=list)
     rows: List[StoreProductImportRowResult]
