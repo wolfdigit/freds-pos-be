@@ -1,3 +1,5 @@
+from datetime import datetime
+from enum import Enum
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, Path, Query, status
@@ -10,22 +12,27 @@ from src.schemas.inventory import (
     CreateInventoryReceiptRequest,
     DeleteInventoryLocationRequest,
     DeleteInventoryLocationResponse,
+    InventoryAdjustRequest,
+    InventoryLocationDto,
+    InventoryLocationStockSummary,
+    InventoryLogPage,
+    InventoryReceipt,
     InventoryTransferRequest,
     MoveAllStockRequest,
     OkResponse,
-    InventoryAdjustRequest,
-    InventoryAdjustmentLog,
-    InventoryLocationDto,
-    InventoryLocationStockSummary,
-    InventoryMovementPage,
-    InventoryReceipt,
-    InventoryReceiptPage,
     UpdateInventoryLocationRequest,
 )
 from src.services.auth_service import Principal
 from src.services.inventory_service import InventoryService
 
 router = APIRouter()
+
+
+class InventoryLogCategoryQuery(str, Enum):
+    all = "all"
+    receipt = "receipt"
+    adjustment = "adjustment"
+    checkout = "checkout"
 
 
 @router.get("/locations", response_model=List[InventoryLocationDto], response_model_by_alias=True)
@@ -112,11 +119,6 @@ def batch_adjust(
     return OkResponse()
 
 
-@router.get("/adjustments/logs", response_model=List[InventoryAdjustmentLog], response_model_by_alias=True)
-def adjustment_logs(db: Session = Depends(get_db), _user: Principal = Depends(require_business_user)):
-    return InventoryService(db).logs()
-
-
 @router.post("/receipts", response_model=InventoryReceipt, response_model_by_alias=True, status_code=status.HTTP_201_CREATED)
 def create_receipt(
     body: CreateInventoryReceiptRequest,
@@ -126,37 +128,39 @@ def create_receipt(
     return InventoryService(db).create_receipt(body, operator_name=user.name)
 
 
-@router.get("/receipts", response_model=InventoryReceiptPage, response_model_by_alias=True)
-def search_receipts(
+@router.get(
+    "/logs",
+    response_model=InventoryLogPage,
+    response_model_by_alias=True,
+    summary="Search unified inventory operation logs",
+)
+def search_inventory_logs(
+    category: Optional[InventoryLogCategoryQuery] = Query(
+        None,
+        description="Operation category: all | receipt | adjustment (includes transfers) | checkout",
+    ),
+    storeName: Optional[str] = Query(
+        None,
+        description="Filter logs touching any of this store's 3 bound locations. Blank = all. Unknown store = 404 STORE_NOT_FOUND",
+    ),
     locationId: Optional[str] = Query(None),
     productId: Optional[str] = Query(None),
+    keyword: Optional[str] = Query(None),
+    startDate: Optional[datetime] = Query(None),
+    endDate: Optional[datetime] = Query(None),
     page: int = Query(1, ge=1),
     pageSize: int = Query(20, ge=1, le=100),
     db: Session = Depends(get_db),
     _user: Principal = Depends(require_business_user),
 ):
-    return InventoryService(db).search_receipts(
+    return InventoryService(db).search_logs(
+        category=category.value if category is not None else None,
+        store_name=storeName,
         location_id=locationId,
         product_id=productId,
-        page=page,
-        page_size=pageSize,
-    )
-
-
-@router.get("/movements", response_model=InventoryMovementPage, response_model_by_alias=True)
-def search_movements(
-    productId: Optional[str] = Query(None),
-    locationId: Optional[str] = Query(None),
-    type: Optional[str] = Query(None),
-    page: int = Query(1, ge=1),
-    pageSize: int = Query(20, ge=1, le=100),
-    db: Session = Depends(get_db),
-    _user: Principal = Depends(require_business_user),
-):
-    return InventoryService(db).search_movements(
-        product_id=productId,
-        location_id=locationId,
-        movement_type=type,
+        keyword=keyword,
+        start_date=startDate,
+        end_date=endDate,
         page=page,
         page_size=pageSize,
     )

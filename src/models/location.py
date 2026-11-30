@@ -28,17 +28,6 @@ class InventoryLocation(Base):
     system_role: Mapped[Optional[str]] = mapped_column(String(16), nullable=True, unique=True)
 
 
-class InventoryAdjustmentLog(Base):
-    __tablename__ = "inventory_adjustment_log"
-
-    id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utc_now)
-    operator_name: Mapped[str] = mapped_column(String(128), nullable=False)
-    items_json: Mapped[str] = mapped_column(Text, nullable=False)
-    total_qty_change: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-
-
 class InventoryReceipt(Base):
     __tablename__ = "inventory_receipt"
 
@@ -52,7 +41,7 @@ class InventoryReceipt(Base):
 
 
 class InventoryMovement(Base):
-    """One quantity change. A receipt line lives here too, with sku and name."""
+    """One quantity change. Grouped by (source_type, source_id) for GET /inventory/logs."""
 
     __tablename__ = "inventory_movement"
 
@@ -62,10 +51,12 @@ class InventoryMovement(Base):
     sku: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
     name: Mapped[Optional[str]] = mapped_column(String(256), nullable=True)
     location_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    location_name: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
     quantity_delta: Mapped[int] = mapped_column(Integer, nullable=False)
     quantity_after: Mapped[int] = mapped_column(Integer, nullable=False)
     reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     source_type: Mapped[str] = mapped_column(String(32), nullable=False)
     source_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    seq: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     operator_name: Mapped[str] = mapped_column(String(128), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utc_now, index=True)

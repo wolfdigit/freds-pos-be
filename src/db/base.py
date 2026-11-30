@@ -4,7 +4,6 @@ from src.models.product import Product, ProductInventory  # noqa: F401
 from src.models.customer import Customer  # noqa: F401
 from src.models.checkout import CheckoutOrder, CheckoutOrderItem, CheckoutPayment  # noqa: F401
 from src.models.location import (  # noqa: F401
-    InventoryAdjustmentLog,
     InventoryLocation,
     InventoryMovement,
     InventoryReceipt,

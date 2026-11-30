@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -9,9 +8,11 @@ from typing import Dict, List, Optional, Sequence
 from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from sqlalchemy.sql.elements import ColumnElement
 
 from src.core.exceptions import BusinessException
-from src.models.location import InventoryAdjustmentLog, InventoryLocation, InventoryMovement, InventoryReceipt
+from src.models.checkout import CheckoutOrder
+from src.models.location import InventoryLocation, InventoryMovement, InventoryReceipt
 from src.models.product import Product, ProductInventory
 from src.models.system import StoreBranch
 from src.schemas.common import BusinessErrorCode
@@ -21,20 +22,19 @@ from src.schemas.inventory import (
     CreateInventoryReceiptRequest,
     DeleteInventoryLocationRequest,
     DeleteInventoryLocationResponse,
-    InventoryTransferRequest,
-    MoveAllStockRequest,
-    ReboundStore,
     InventoryAdjustRequest,
-    InventoryAdjustmentLog as InventoryAdjustmentLogSchema,
     InventoryItemAdjustment,
     InventoryLocationChange,
     InventoryLocationDto,
     InventoryLocationStockSummary,
-    InventoryMovement as InventoryMovementSchema,
-    InventoryMovementPage,
+    InventoryLog,
+    InventoryLogCategory,
+    InventoryLogPage,
     InventoryReceipt as InventoryReceiptSchema,
     InventoryReceiptItem as InventoryReceiptItemSchema,
-    InventoryReceiptPage,
+    InventoryTransferRequest,
+    MoveAllStockRequest,
+    ReboundStore,
     UpdateInventoryLocationRequest,
 )
 from src.services.location_integrity import location_delete_blocked_by_store_fk
@@ -63,6 +63,40 @@ COMPANY_LOCATION_ID = SYSTEM_LOCATIONS[0][1]
 DEFECTIVE_LOCATION_ID = SYSTEM_LOCATIONS[1][1]
 PREORDER_LOCATION_ID = SYSTEM_LOCATIONS[2][1]
 SYSTEM_ROLE_LABELS = {"company": "公司總倉", "preorder": "預購保留", "defective": "退貨品"}
+DEFAULT_LOCATION_NAMES: Dict[str, str] = {
+    **{loc_id: name for loc_id, name, *_ in DEFAULT_LOCATIONS},
+    **{legacy: name for _loc_id, name, *_r, legacy in DEFAULT_LOCATIONS},
+    **{loc_id: name for _role, loc_id, name, *_ in SYSTEM_LOCATIONS},
+}
+
+
+def _is_uuid_like(value: str) -> bool:
+    try:
+        uuid.UUID(value.strip())
+        return True
+    except ValueError:
+        return False
+
+
+def _display_location_name(
+    location_id: str,
+    locations_by_id: Dict[str, str],
+    snapshot_name: Optional[str],
+) -> str:
+    raw = (location_id or "").strip()
+    canonical = LEGACY_LOCATION_IDS.get(raw, raw)
+    live = locations_by_id.get(canonical) or locations_by_id.get(raw)
+    if live and not _is_uuid_like(live):
+        return live
+    snap = (snapshot_name or "").strip()
+    if snap and snap != raw and snap != canonical and not _is_uuid_like(snap):
+        return snap
+    preset = DEFAULT_LOCATION_NAMES.get(canonical) or DEFAULT_LOCATION_NAMES.get(raw)
+    if preset:
+        return preset
+    if not raw or _is_uuid_like(raw):
+        return "已刪除據點"
+    return raw
 
 
 def _raise(status_code: int, code: BusinessErrorCode, message: str) -> None:
@@ -248,12 +282,47 @@ def _require_product(db: Session, product_id: str) -> Product:
     return product
 
 
+def _contains_ci(column: ColumnElement, value: str) -> ColumnElement:
+    escaped = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return func.lower(column).like(f"%{escaped.lower()}%", escape="\\")
+
+
+def _utc_bound(dt: Optional[datetime]) -> Optional[datetime]:
+    if dt is None:
+        return None
+    if dt.tzinfo is not None:
+        return dt.astimezone(timezone.utc)
+    return dt.replace(tzinfo=timezone.utc)
+
+
+def _format_summary_text(changes: Sequence[InventoryLocationChange]) -> str:
+    if len(changes) == 2 and changes[0].diff + changes[1].diff == 0 and changes[0].diff != 0:
+        from_loc = next((c for c in changes if c.diff < 0), None)
+        to_loc = next((c for c in changes if c.diff > 0), None)
+        if from_loc is not None and to_loc is not None:
+            return f"{from_loc.location_name} ➔ {to_loc.location_name} 調撥 {to_loc.diff} 台"
+    if len(changes) == 1:
+        c = changes[0]
+        signed = f"+{c.diff}" if c.diff > 0 else str(c.diff)
+        return f"{c.location_name} {c.old_qty} → {c.new_qty} ({signed})"
+    return "、".join(f"{c.location_name} {c.old_qty} → {c.new_qty}" for c in changes)
+
+
+def _category_for_source_type(source_type: str) -> InventoryLogCategory:
+    if source_type == "receipt":
+        return "receipt"
+    if source_type == "checkout_order":
+        return "checkout"
+    return "adjustment"
+
+
 def _write_movement(
     db: Session,
     *,
     movement_type: str,
     product_id: str,
     location_id: str,
+    location_name: Optional[str] = None,
     quantity_delta: int,
     quantity_after: int,
     reason: Optional[str],
@@ -262,6 +331,7 @@ def _write_movement(
     operator_name: str,
     sku: Optional[str] = None,
     name: Optional[str] = None,
+    seq: int = 0,
 ) -> None:
     db.add(
         InventoryMovement(
@@ -271,11 +341,13 @@ def _write_movement(
             sku=sku,
             name=name,
             location_id=location_id,
+            location_name=location_name,
             quantity_delta=quantity_delta,
             quantity_after=quantity_after,
             reason=reason,
             source_type=source_type,
             source_id=source_id,
+            seq=seq,
             operator_name=operator_name,
             created_at=datetime.now(timezone.utc),
         )
@@ -288,12 +360,18 @@ class CheckoutLocks:
 
     store: StoreBranch
     locations: Dict[str, InventoryLocation]
+    movement_seq: int = 0
 
     def location(self, db: Session, location_id: str) -> Optional[InventoryLocation]:
         # Holding the rows here also keeps them in the session's (weak) identity
         # map; the old per-line db.get re-queried each time.
         row = self.locations.get(location_id)
         return row if row is not None else db.get(InventoryLocation, location_id)
+
+    def next_seq(self) -> int:
+        current = self.movement_seq
+        self.movement_seq += 1
+        return current
 
 
 def lock_checkout_store(db: Session, store_name: str) -> CheckoutLocks:
@@ -322,12 +400,20 @@ def apply_checkout_stock(
     operator_name: str,
     locks: Optional[CheckoutLocks] = None,
     preorder_pickup: bool = False,
+    sku: Optional[str] = None,
+    name: Optional[str] = None,
+    reason: Optional[str] = None,
 ) -> tuple[str, str]:
     # locks: from lock_checkout_store() earlier in this transaction.
     # Without it this line takes the locks itself (the old per-line behaviour).
     if locks is None:
         locks = lock_checkout_store(db, store_name)
     store = locks.store
+    if sku is None or name is None:
+        product = db.get(Product, product_id)
+        if product is not None:
+            sku = sku if sku is not None else product.sku
+            name = name if name is not None else product.name
     if quantity > 0:
         # 預購取貨從門市的預購保留地點扣，其他銷售從門市庫存扣。都可以扣到負數。
         if preorder_pickup:
@@ -345,13 +431,17 @@ def apply_checkout_stock(
             db,
             movement_type="sale",
             product_id=product_id,
+            sku=sku,
+            name=name,
             location_id=location.id,
+            location_name=location.name,
             quantity_delta=-quantity,
             quantity_after=row.quantity,
-            reason=None,
+            reason=reason,
             source_type="checkout_order",
             source_id=order_id,
             operator_name=operator_name,
+            seq=locks.next_seq(),
         )
         return location.id, location.name
     # A return always adds quantity. Omitted or true puts it back on the
@@ -372,13 +462,17 @@ def apply_checkout_stock(
         db,
         movement_type="return_restock",
         product_id=product_id,
+        sku=sku,
+        name=name,
         location_id=location.id,
+        location_name=location.name,
         quantity_delta=returned,
         quantity_after=row.quantity,
-        reason=None,
+        reason=reason,
         source_type="checkout_order",
         source_id=order_id,
         operator_name=operator_name,
+        seq=locks.next_seq(),
     )
     return location.id, location.name
 
@@ -423,7 +517,7 @@ def _pair(source: InventoryLocation, target: InventoryLocation) -> None:
 def _move_quantity(
     db: Session,
     *,
-    product_id: str,
+    product: Product,
     source: InventoryLocation,
     target: InventoryLocation,
     quantity: int,
@@ -431,37 +525,46 @@ def _move_quantity(
     reason: Optional[str],
     operator_name: str,
 ) -> None:
-    src_row = _lock_stock(db, product_id, source)
+    src_row = _lock_stock(db, product.id, source)
     if src_row.quantity < quantity:
         _raise(409, BusinessErrorCode.INSUFFICIENT_INVENTORY, "調出地點庫存不足")
-    dest_row = _lock_stock(db, product_id, target)
+    dest_row = _lock_stock(db, product.id, target)
     src_row.quantity -= quantity
     dest_row.quantity += quantity
     src_row.location_name = source.name
     dest_row.location_name = target.name
+    cleaned_reason = (reason or "").strip() or None
     _write_movement(
         db,
         movement_type="transfer_out",
-        product_id=product_id,
+        product_id=product.id,
+        sku=product.sku,
+        name=product.name,
         location_id=source.id,
+        location_name=source.name,
         quantity_delta=-quantity,
         quantity_after=src_row.quantity,
-        reason=reason,
+        reason=cleaned_reason,
         source_type="transfer",
         source_id=source_id,
         operator_name=operator_name,
+        seq=0,
     )
     _write_movement(
         db,
         movement_type="transfer_in",
-        product_id=product_id,
+        product_id=product.id,
+        sku=product.sku,
+        name=product.name,
         location_id=target.id,
+        location_name=target.name,
         quantity_delta=quantity,
         quantity_after=dest_row.quantity,
-        reason=reason,
+        reason=cleaned_reason,
         source_type="transfer",
         source_id=source_id,
         operator_name=operator_name,
+        seq=1,
     )
 
 
@@ -611,13 +714,13 @@ class InventoryService:
 
     def transfer(self, data: InventoryTransferRequest, *, operator_name: str) -> None:
         lock_all_locations(self.db)
-        _require_product(self.db, data.product_id)
+        product = _require_product(self.db, data.product_id)
         source = resolve_location_id(self.db, data.from_location)
         target = resolve_location_id(self.db, data.to_location)
         _pair(source, target)
         _move_quantity(
             self.db,
-            product_id=data.product_id,
+            product=product,
             source=source,
             target=target,
             quantity=data.quantity,
@@ -639,9 +742,18 @@ class InventoryService:
                 .with_for_update()
             ).all()
         )
+        product_ids = {row.product_id for row in rows}
+        products_by_id = (
+            {p.id: p for p in self.db.scalars(select(Product).where(Product.id.in_(product_ids))).all()}
+            if product_ids
+            else {}
+        )
+        cleaned_reason = (data.reason or "").strip() or None
         source_id = _new_id("trf")
+        seq = 0
         for row in rows:
             moved = row.quantity
+            product = products_by_id.get(row.product_id)
             dest = _lock_stock(self.db, row.product_id, target)
             row.quantity = 0
             dest.quantity += moved
@@ -651,26 +763,36 @@ class InventoryService:
                 self.db,
                 movement_type="transfer_out",
                 product_id=row.product_id,
+                sku=product.sku if product else None,
+                name=product.name if product else None,
                 location_id=source.id,
+                location_name=source.name,
                 quantity_delta=-moved,
                 quantity_after=0,
-                reason=data.reason,
+                reason=cleaned_reason,
                 source_type="transfer",
                 source_id=source_id,
                 operator_name=operator_name,
+                seq=seq,
             )
+            seq += 1
             _write_movement(
                 self.db,
                 movement_type="transfer_in",
                 product_id=row.product_id,
+                sku=product.sku if product else None,
+                name=product.name if product else None,
                 location_id=target.id,
+                location_name=target.name,
                 quantity_delta=moved,
                 quantity_after=dest.quantity,
-                reason=data.reason,
+                reason=cleaned_reason,
                 source_type="transfer",
                 source_id=source_id,
                 operator_name=operator_name,
+                seq=seq,
             )
+            seq += 1
         self.db.commit()
 
     def adjust(self, data: InventoryAdjustRequest, *, operator_name: str) -> None:
@@ -683,49 +805,27 @@ class InventoryService:
         row.location_name = location.name
         diff = data.new_quantity - old_qty
         log_id = _new_id("adj")
-        change = InventoryLocationChange(
-            location=location.id,
-            locationName=location.name,
-            oldQty=old_qty,
-            newQty=data.new_quantity,
-            diff=diff,
-        )
-        item = InventoryItemAdjustment(
-            productId=product.id,
-            sku=product.sku,
-            barcode=product.barcode,
-            name=product.name,
-            brand=product.brand,
-            changes=[change],
-            summaryText=f"{location.name} {old_qty} → {data.new_quantity}",
-        )
-        self.db.add(
-            InventoryAdjustmentLog(
-                id=log_id,
-                operator_name=operator_name,
-                items_json=json.dumps([item.model_dump(by_alias=True)], ensure_ascii=False),
-                total_qty_change=diff,
-                note=data.reason,
-            )
-        )
         _write_movement(
             self.db,
             movement_type="adjust",
             product_id=product.id,
+            sku=product.sku,
+            name=product.name,
             location_id=location.id,
+            location_name=location.name,
             quantity_delta=diff,
             quantity_after=row.quantity,
             reason=data.reason,
             source_type="adjustment",
             source_id=log_id,
             operator_name=operator_name,
+            seq=0,
         )
         self.db.commit()
 
     def batch_adjust(self, data: BatchInventoryAdjustRequest, *, operator_name: str) -> None:
         lock_all_locations(self.db)
         logged: List[InventoryItemAdjustment] = []
-        total_diff = 0
         log_id = _new_id("adj")
         for item in data.adjustments:
             product = _require_product(self.db, item.product_id)
@@ -737,7 +837,6 @@ class InventoryService:
                 row.quantity = change.new_qty
                 row.location_name = location.name
                 diff = change.new_qty - old_qty
-                total_diff += diff
                 changes.append(
                     InventoryLocationChange(
                         location=location.id,
@@ -758,49 +857,27 @@ class InventoryService:
                     summaryText=item.summary_text,
                 )
             )
-        self.db.add(
-            InventoryAdjustmentLog(
-                id=log_id,
-                operator_name=operator_name,
-                items_json=json.dumps([item.model_dump(by_alias=True) for item in logged], ensure_ascii=False),
-                total_qty_change=total_diff,
-                note=data.note,
-            )
-        )
+        seq = 0
         for item in logged:
             for change in item.changes:
                 _write_movement(
                     self.db,
                     movement_type="adjust",
                     product_id=item.product_id,
+                    sku=item.sku,
+                    name=item.name,
                     location_id=change.location,
+                    location_name=change.location_name,
                     quantity_delta=change.diff,
                     quantity_after=change.new_qty,
                     reason=data.note,
                     source_type="adjustment",
                     source_id=log_id,
                     operator_name=operator_name,
+                    seq=seq,
                 )
+                seq += 1
         self.db.commit()
-
-    def logs(self) -> List[InventoryAdjustmentLogSchema]:
-        rows: Sequence[InventoryAdjustmentLog] = self.db.scalars(
-            select(InventoryAdjustmentLog).order_by(InventoryAdjustmentLog.timestamp.desc())
-        ).all()
-        result: List[InventoryAdjustmentLogSchema] = []
-        for row in rows:
-            raw_items = json.loads(row.items_json)
-            result.append(
-                InventoryAdjustmentLogSchema(
-                    id=row.id,
-                    timestamp=row.timestamp,
-                    operatorName=row.operator_name,
-                    items=[InventoryItemAdjustment.model_validate(item) for item in raw_items],
-                    totalQtyChange=row.total_qty_change,
-                    note=row.note,
-                )
-            )
-        return result
 
     def create_receipt(self, data: CreateInventoryReceiptRequest, *, operator_name: str) -> InventoryReceiptSchema:
         lock_all_locations(self.db)
@@ -809,8 +886,9 @@ class InventoryService:
         for line in data.items:
             totals[line.product_id] = totals.get(line.product_id, 0) + line.quantity
         receipt_id = _new_id("rcv")
+        cleaned_note = (data.note or "").strip() or None
         item_rows: List[InventoryReceiptItemSchema] = []
-        for product_id, quantity in totals.items():
+        for seq, (product_id, quantity) in enumerate(totals.items()):
             product = _require_product(self.db, product_id)
             row = _lock_stock(self.db, product_id, location)
             row.quantity += quantity
@@ -822,24 +900,27 @@ class InventoryService:
                 sku=product.sku,
                 name=product.name,
                 location_id=location.id,
+                location_name=location.name,
                 quantity_delta=quantity,
                 quantity_after=row.quantity,
-                reason=data.note,
+                reason=cleaned_note,
                 source_type="receipt",
                 source_id=receipt_id,
                 operator_name=operator_name,
+                seq=seq,
             )
             item_rows.append(
                 InventoryReceiptItemSchema(productId=product.id, sku=product.sku, name=product.name, quantity=quantity)
             )
         created_at = datetime.now(timezone.utc)
+        supplier = (data.supplier or "").strip() or None
         self.db.add(
             InventoryReceipt(
                 id=receipt_id,
                 location_id=location.id,
                 location_name=location.name,
-                supplier=(data.supplier or "").strip() or None,
-                note=data.note,
+                supplier=supplier,
+                note=cleaned_note,
                 operator_name=operator_name,
                 created_at=created_at,
             )
@@ -849,117 +930,266 @@ class InventoryService:
             id=receipt_id,
             locationId=location.id,
             locationName=location.name,
-            supplier=(data.supplier or "").strip() or None,
-            note=data.note,
+            supplier=supplier,
+            note=cleaned_note,
             operatorName=operator_name,
             createdAt=created_at,
             items=item_rows,
             totalQuantity=sum(item.quantity for item in item_rows),
         )
 
-    def search_receipts(
+    def search_logs(
         self,
         *,
-        location_id: Optional[str],
-        product_id: Optional[str],
-        page: int,
-        page_size: int,
-    ) -> InventoryReceiptPage:
-        stmt = select(InventoryReceipt)
-        if location_id:
-            stmt = stmt.where(InventoryReceipt.location_id == location_id)
-        if product_id:
-            stmt = stmt.where(
-                InventoryReceipt.id.in_(
-                    select(InventoryMovement.source_id).where(
+        category: Optional[str] = None,
+        store_name: Optional[str] = None,
+        location_id: Optional[str] = None,
+        product_id: Optional[str] = None,
+        keyword: Optional[str] = None,
+        start_date: Optional[datetime] = None,
+        end_date: Optional[datetime] = None,
+        page: int = 1,
+        page_size: int = 20,
+    ) -> InventoryLogPage:
+        op_created_at = func.min(InventoryMovement.created_at).label("op_created_at")
+        stmt = select(
+            InventoryMovement.source_type.label("source_type"),
+            InventoryMovement.source_id.label("source_id"),
+            op_created_at,
+        )
+
+        cat = (category or "").strip()
+        if cat and cat != "all":
+            if cat == "receipt":
+                stmt = stmt.where(InventoryMovement.source_type == "receipt")
+            elif cat == "adjustment":
+                stmt = stmt.where(InventoryMovement.source_type.in_(("adjustment", "transfer")))
+            elif cat == "checkout":
+                stmt = stmt.where(InventoryMovement.source_type == "checkout_order")
+
+        store_text = (store_name or "").strip()
+        store_loc_ids: Optional[set[str]] = None
+        if store_text:
+            store = self.db.get(StoreBranch, store_text)
+            if store is None:
+                _raise(404, BusinessErrorCode.STORE_NOT_FOUND, "找不到門市")
+            store_loc_ids = {
+                store.inventory_location_id,
+                store.returned_inventory_location_id,
+                store.preorder_inventory_location_id,
+            }
+
+        loc_text = (location_id or "").strip()
+        resolved_loc_id = LEGACY_LOCATION_IDS.get(loc_text, loc_text) if loc_text else None
+
+        prod_text = (product_id or "").strip()
+        kw_text = (keyword or "").strip()
+
+        if kw_text:
+            stmt = (
+                stmt.outerjoin(Product, Product.id == InventoryMovement.product_id)
+                .outerjoin(
+                    InventoryReceipt,
+                    and_(
                         InventoryMovement.source_type == "receipt",
-                        InventoryMovement.product_id == product_id,
-                    )
+                        InventoryReceipt.id == InventoryMovement.source_id,
+                    ),
+                )
+                .outerjoin(
+                    CheckoutOrder,
+                    and_(
+                        InventoryMovement.source_type == "checkout_order",
+                        CheckoutOrder.id == InventoryMovement.source_id,
+                    ),
                 )
             )
-        total = self.db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
-        rows = list(
-            self.db.scalars(
-                stmt.order_by(InventoryReceipt.created_at.desc()).offset((page - 1) * page_size).limit(page_size)
-            ).all()
-        )
-        return InventoryReceiptPage(
-            items=[self._receipt_schema(row) for row in rows],
-            page=page,
-            pageSize=page_size,
-            total=total,
-        )
 
-    def search_movements(
-        self,
-        *,
-        product_id: Optional[str],
-        location_id: Optional[str],
-        movement_type: Optional[str],
-        page: int,
-        page_size: int,
-    ) -> InventoryMovementPage:
-        stmt = select(InventoryMovement)
-        if product_id:
-            stmt = stmt.where(InventoryMovement.product_id == product_id)
-        if location_id:
-            stmt = stmt.where(InventoryMovement.location_id == location_id)
-        if movement_type:
-            stmt = stmt.where(InventoryMovement.type == movement_type)
-        total = self.db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
-        rows = list(
-            self.db.scalars(
-                stmt.order_by(InventoryMovement.created_at.desc()).offset((page - 1) * page_size).limit(page_size)
-            ).all()
-        )
-        return InventoryMovementPage(
-            items=[
-                InventoryMovementSchema(
-                    id=row.id,
-                    type=row.type,
-                    productId=row.product_id,
-                    sku=row.sku,
-                    name=row.name,
-                    locationId=row.location_id,
-                    quantityDelta=row.quantity_delta,
-                    quantityAfter=row.quantity_after,
-                    reason=row.reason,
-                    sourceId=row.source_id,
-                    operatorName=row.operator_name,
-                    createdAt=row.created_at,
-                )
-                for row in rows
-            ],
-            page=page,
-            pageSize=page_size,
-            total=total,
-        )
+        stmt = stmt.group_by(InventoryMovement.source_type, InventoryMovement.source_id)
 
-    def _receipt_schema(self, row: InventoryReceipt) -> InventoryReceiptSchema:
-        movements = list(
+        if store_loc_ids is not None:
+            stmt = stmt.having(
+                func.max(case((InventoryMovement.location_id.in_(store_loc_ids), 1), else_=0)) == 1
+            )
+        if resolved_loc_id:
+            stmt = stmt.having(
+                func.max(case((InventoryMovement.location_id == resolved_loc_id, 1), else_=0)) == 1
+            )
+        if prod_text:
+            stmt = stmt.having(
+                func.max(case((InventoryMovement.product_id == prod_text, 1), else_=0)) == 1
+            )
+
+        start_utc = _utc_bound(start_date)
+        end_utc = _utc_bound(end_date)
+        if start_utc is not None:
+            stmt = stmt.having(op_created_at >= start_utc)
+        if end_utc is not None:
+            stmt = stmt.having(op_created_at < end_utc)
+
+        if kw_text:
+            alnum = "".join(ch for ch in kw_text if ch.isalnum())
+            kw_clauses: List[ColumnElement] = [
+                _contains_ci(InventoryMovement.source_id, kw_text),
+                _contains_ci(InventoryMovement.operator_name, kw_text),
+                _contains_ci(InventoryMovement.reason, kw_text),
+                _contains_ci(InventoryMovement.sku, kw_text),
+                _contains_ci(InventoryMovement.name, kw_text),
+                _contains_ci(InventoryMovement.location_name, kw_text),
+                _contains_ci(Product.sku, kw_text),
+                _contains_ci(Product.name, kw_text),
+                _contains_ci(Product.barcode, kw_text),
+                _contains_ci(Product.brand, kw_text),
+                _contains_ci(InventoryReceipt.supplier, kw_text),
+                _contains_ci(InventoryReceipt.note, kw_text),
+                _contains_ci(CheckoutOrder.order_number, kw_text),
+                _contains_ci(CheckoutOrder.branch_name, kw_text),
+                _contains_ci(CheckoutOrder.note, kw_text),
+            ]
+            if alnum:
+                kw_clauses.append(_contains_ci(Product.normalized_sku, alnum))
+            stmt = stmt.having(func.max(case((or_(*kw_clauses), 1), else_=0)) == 1)
+
+        total = self.db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+        if total == 0:
+            return InventoryLogPage(items=[], page=page, pageSize=page_size, total=0)
+
+        page_ops = self.db.execute(
+            stmt.order_by(op_created_at.desc(), InventoryMovement.source_id.desc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        ).all()
+        if not page_ops:
+            return InventoryLogPage(items=[], page=page, pageSize=page_size, total=total)
+
+        op_keys = [(row[0], row[1]) for row in page_ops]
+        source_ids = list({sid for _, sid in op_keys})
+
+        all_movements = list(
             self.db.scalars(
                 select(InventoryMovement)
-                .where(InventoryMovement.source_type == "receipt", InventoryMovement.source_id == row.id)
-                .order_by(InventoryMovement.id)
+                .where(InventoryMovement.source_id.in_(source_ids))
+                .order_by(
+                    InventoryMovement.seq.asc(),
+                    InventoryMovement.created_at.asc(),
+                    InventoryMovement.id.asc(),
+                )
             ).all()
         )
-        schemas = [
-            InventoryReceiptItemSchema(
-                productId=item.product_id,
-                sku=item.sku or "",
-                name=item.name or "",
-                quantity=item.quantity_delta,
-            )
-            for item in movements
-        ]
-        return InventoryReceiptSchema(
-            id=row.id,
-            locationId=row.location_id,
-            locationName=row.location_name,
-            supplier=row.supplier,
-            note=row.note,
-            operatorName=row.operator_name,
-            createdAt=row.created_at,
-            items=schemas,
-            totalQuantity=sum(item.quantity for item in schemas),
+        movements_by_op: dict[tuple[str, str], List[InventoryMovement]] = {}
+        product_ids: set[str] = set()
+        for mov in all_movements:
+            movements_by_op.setdefault((mov.source_type, mov.source_id), []).append(mov)
+            product_ids.add(mov.product_id)
+
+        locations_by_id = {loc.id: loc.name for loc in list_locations(self.db)}
+        products_by_id = (
+            {p.id: p for p in self.db.scalars(select(Product).where(Product.id.in_(product_ids))).all()}
+            if product_ids
+            else {}
         )
+        receipt_ids = [sid for stype, sid in op_keys if stype == "receipt"]
+        receipts_by_id = (
+            {
+                r.id: r
+                for r in self.db.scalars(select(InventoryReceipt).where(InventoryReceipt.id.in_(receipt_ids))).all()
+            }
+            if receipt_ids
+            else {}
+        )
+        order_ids = [sid for stype, sid in op_keys if stype == "checkout_order"]
+        orders_by_id = (
+            {o.id: o for o in self.db.scalars(select(CheckoutOrder).where(CheckoutOrder.id.in_(order_ids))).all()}
+            if order_ids
+            else {}
+        )
+
+        logs: List[InventoryLog] = []
+        for source_type, source_id, fallback_created_at in page_ops:
+            movs = movements_by_op.get((source_type, source_id), [])
+            if not movs:
+                continue
+            receipt = receipts_by_id.get(source_id) if source_type == "receipt" else None
+            order = orders_by_id.get(source_id) if source_type == "checkout_order" else None
+
+            by_product: dict[str, dict[str, List[InventoryMovement]]] = {}
+            for mov in movs:
+                prod_locs = by_product.setdefault(mov.product_id, {})
+                prod_locs.setdefault(mov.location_id, []).append(mov)
+
+            item_schemas: List[InventoryItemAdjustment] = []
+            for prod_id, prod_locs in by_product.items():
+                product = products_by_id.get(prod_id)
+                sample_mov = next(iter(prod_locs.values()))[0]
+                changes: List[InventoryLocationChange] = []
+                for loc_id, loc_movs in prod_locs.items():
+                    first_mov = loc_movs[0]
+                    last_mov = loc_movs[-1]
+                    old_qty = first_mov.quantity_after - first_mov.quantity_delta
+                    new_qty = last_mov.quantity_after
+                    diff = sum(m.quantity_delta for m in loc_movs)
+                    loc_name = _display_location_name(loc_id, locations_by_id, last_mov.location_name)
+                    changes.append(
+                        InventoryLocationChange(
+                            location=loc_id,
+                            locationName=loc_name,
+                            oldQty=old_qty,
+                            newQty=new_qty,
+                            diff=diff,
+                        )
+                    )
+                item_schemas.append(
+                    InventoryItemAdjustment(
+                        productId=prod_id,
+                        sku=(product.sku if product else None) or sample_mov.sku or "",
+                        barcode=product.barcode if product else None,
+                        name=(product.name if product else None) or sample_mov.name or "",
+                        brand=product.brand if product else "",
+                        changes=changes,
+                        summaryText=_format_summary_text(changes),
+                    )
+                )
+
+            reasons: List[str] = []
+            for mov in movs:
+                r = (mov.reason or "").strip()
+                if r and r not in reasons:
+                    reasons.append(r)
+            mov_note = "、".join(reasons) if reasons else None
+
+            if receipt is not None:
+                created_at = receipt.created_at
+                note = (receipt.note or "").strip() or mov_note
+                supplier = (receipt.supplier or "").strip() or None
+                order_number = None
+                branch_name = None
+            elif order is not None:
+                created_at = order.created_at
+                note = (order.note or "").strip() or mov_note
+                supplier = None
+                order_number = order.order_number
+                branch_name = order.branch_name
+            else:
+                created_at = movs[0].created_at or fallback_created_at
+                note = mov_note
+                supplier = None
+                order_number = None
+                branch_name = None
+
+            total_qty_change = sum(m.quantity_delta for m in movs)
+            logs.append(
+                InventoryLog(
+                    id=source_id,
+                    category=_category_for_source_type(source_type),
+                    sourceType=source_type,  # type: ignore[arg-type]
+                    createdAt=created_at,
+                    operatorName=movs[0].operator_name,
+                    totalQtyChange=total_qty_change,
+                    note=note,
+                    orderNumber=order_number,
+                    branchName=branch_name,
+                    supplier=supplier,
+                    items=item_schemas,
+                )
+            )
+
+        return InventoryLogPage(items=logs, page=page, pageSize=page_size, total=total)

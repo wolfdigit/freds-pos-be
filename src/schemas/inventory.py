@@ -6,6 +6,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 StoreBindingRole = Literal["normal", "returned", "preorder"]
 SystemLocationRole = Literal["company", "preorder", "defective"]
+InventoryLogCategory = Literal["receipt", "adjustment", "checkout"]
+InventoryLogSourceType = Literal["receipt", "adjustment", "transfer", "checkout_order"]
 
 
 class OkResponse(BaseModel):
@@ -175,17 +177,6 @@ class BatchInventoryAdjustRequest(BaseModel):
         return stripped or None
 
 
-class InventoryAdjustmentLog(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
-
-    id: str
-    timestamp: datetime
-    operator_name: str = Field(..., alias="operatorName")
-    items: List[InventoryItemAdjustment]
-    total_qty_change: int = Field(..., alias="totalQtyChange")
-    note: Optional[str] = None
-
-
 class ReceiptLineRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
@@ -225,36 +216,26 @@ class InventoryReceipt(BaseModel):
     total_quantity: int = Field(..., alias="totalQuantity")
 
 
-class InventoryReceiptPage(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
-
-    items: List[InventoryReceipt]
-    page: int
-    page_size: int = Field(..., alias="pageSize")
-    total: int
-
-
-class InventoryMovement(BaseModel):
+class InventoryLog(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     id: str
-    type: str
-    product_id: str = Field(..., alias="productId")
-    sku: Optional[str] = None
-    name: Optional[str] = None
-    location_id: str = Field(..., alias="locationId")
-    quantity_delta: int = Field(..., alias="quantityDelta")
-    quantity_after: int = Field(..., alias="quantityAfter")
-    reason: Optional[str] = None
-    source_id: str = Field(..., alias="sourceId")
-    operator_name: str = Field(..., alias="operatorName")
+    category: InventoryLogCategory
+    source_type: InventoryLogSourceType = Field(..., alias="sourceType")
     created_at: datetime = Field(..., alias="createdAt")
+    operator_name: str = Field(..., alias="operatorName")
+    total_qty_change: int = Field(..., alias="totalQtyChange")
+    note: Optional[str] = None
+    order_number: Optional[str] = Field(None, alias="orderNumber")
+    branch_name: Optional[str] = Field(None, alias="branchName")
+    supplier: Optional[str] = None
+    items: List[InventoryItemAdjustment]
 
 
-class InventoryMovementPage(BaseModel):
+class InventoryLogPage(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
-    items: List[InventoryMovement]
+    items: List[InventoryLog]
     page: int
     page_size: int = Field(..., alias="pageSize")
     total: int

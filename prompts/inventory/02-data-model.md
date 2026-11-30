@@ -57,25 +57,23 @@ The receipt header: location, optional supplier, optional note, operator, and ti
 
 ## `inventory_movement`
 
-One row is one quantity change. A receipt line is a movement with `type = receipt`, `source_type = receipt`, `source_id` equal to the receipt id, and `sku` / `name` filled in.
+One row is one quantity change. `GET /inventory/logs` groups rows by `(source_type, source_id)` into unified operation records.
 
 | Column | Notes |
 | --- | --- |
 | `type` | `receipt`, `transfer_out`, `transfer_in`, `adjust`, `sale`, `return_restock` |
 | `product_id` | |
-| `sku`, `name` | Set for receipt lines |
+| `sku`, `name` | Snapshotted on every movement |
 | `location_id` | |
+| `location_name` | Snapshotted location name (fallback if the location is later deleted) |
 | `quantity_delta` | Signed |
 | `quantity_after` | |
 | `source_type` | `receipt`, `transfer`, `adjustment`, `checkout_order` |
 | `source_id` | Groups the rows of one operation |
+| `seq` | 0-based order of movements within one operation |
 | `operator_name` | Session operator |
 
-A transfer writes `transfer_out` and `transfer_in` with the same `source_id`.
-
-## `inventory_adjustment_log`
-
-Manual and batch edits still write this summary. The change entries have location, old quantity, new quantity, and diff. They do not carry a condition.
+A transfer writes `transfer_out` and `transfer_in` with the same `source_id`. `inventory_adjustment_log` was dropped in revision `a4c9e2f17b30` in favor of `inventory_movement`.
 
 ## Checkout line
 
