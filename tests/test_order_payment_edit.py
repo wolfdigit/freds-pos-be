@@ -63,7 +63,7 @@ def _patch(client, headers, order_id, types, reason=None):
     return client.patch(f"/api/v1/checkout/orders/{order_id}/payments", json=body, headers=headers)
 
 
-def test_change_cash_to_card_records_history_and_clears_change(client, google_jwks):
+def test_change_cash_to_card_records_history(client, google_jwks):
     headers, product_id = _ready(client, google_jwks)
     order = _sale(
         client,
@@ -76,11 +76,12 @@ def test_change_cash_to_card_records_history_and_clears_change(client, google_jw
     assert response.status_code == 200, response.text
     body = response.json()
     payment = body["payments"][0]
-    assert payment["type"] == "credit_card_physical"
-    assert payment["name"] == "信用卡"
-    assert payment["amount"] == 100
-    assert payment.get("tenderedCash") is None
-    assert payment.get("changeAmount") is None
+    assert payment == {
+        "type": "credit_card_physical",
+        "name": "信用卡",
+        "amount": 100,
+        "transactionRef": None,
+    }
     assert body["totalAmount"] == 100
     assert body["updatedBy"] == "管理員甲"
 
@@ -252,13 +253,11 @@ def test_zero_amount_exchange_is_editable(client, google_jwks):
         "type": "cod",
         "name": "貨到付款",
         "amount": 0,
-        "tenderedCash": None,
-        "changeAmount": None,
         "transactionRef": None,
     }
 
 
-def test_non_cash_to_cash_keeps_amount_and_no_change(client, google_jwks):
+def test_non_cash_to_cash_keeps_amount(client, google_jwks):
     headers, product_id = _ready(client, google_jwks)
     order = _sale(client, headers, product_id, [{"type": "line_pay", "name": "LINE Pay", "amount": 100}])
     response = _patch(client, headers, order["id"], ["cash"])
@@ -266,13 +265,7 @@ def test_non_cash_to_cash_keeps_amount_and_no_change(client, google_jwks):
     db = SessionFactory()
     try:
         row = db.scalars(select(CheckoutPayment).where(CheckoutPayment.order_id == order["id"])).one()
-        assert (row.type, row.name, row.amount, row.tendered_cash, row.change_amount) == (
-            "cash",
-            "現金",
-            100,
-            None,
-            None,
-        )
+        assert (row.type, row.name, row.amount) == ("cash", "現金", 100)
     finally:
         db.close()
 
@@ -284,3 +277,37 @@ def test_migration_revision_chain():
     spec.loader.exec_module(module)
     assert module.revision == "b7e4d2a91c35"
     assert module.down_revision == "a4c9e2f17b30"
+
+
+DROP_CASH_MIGRATION_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "alembic/versions/2026_12_01_0100-c9a3e5f71d24_drop_payment_tendered_and_change.py"
+)
+
+
+def test_drop_cash_columns_migration_chain():
+    spec = spec_from_file_location("drop_cash_columns_migration", DROP_CASH_MIGRATION_PATH)
+    module = module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    assert module.revision == "c9a3e5f71d24"
+    assert module.down_revision == "b7e4d2a91c35"
+
+
+def test_tendered_and_change_are_not_stored_or_returned(client, google_jwks):
+    headers, product_id = _ready(client, google_jwks)
+    # 舊客戶端若還送收現與找零，伺服器忽略，不存也不回傳。
+    order = _sale(
+        client,
+        headers,
+        product_id,
+        [{"type": "cash", "name": "現金", "amount": 100, "tenderedCash": 500, "changeAmount": 400}],
+    )
+    assert order["payments"] == [
+        {"type": "cash", "name": "現金", "amount": 100, "transactionRef": None}
+    ]
+    fetched = client.get(f"/api/v1/checkout/orders/{order['id']}", headers=headers).json()
+    assert "tenderedCash" not in fetched["payments"][0]
+    assert "changeAmount" not in fetched["payments"][0]
+    assert not hasattr(CheckoutPayment, "tendered_cash")
+    assert not hasattr(CheckoutPayment, "change_amount")

@@ -179,8 +179,6 @@ def _to_order_schema(order: CheckoutOrder) -> CheckoutOrderSchema:
                 type=PaymentMethodType(payment.type),
                 name=payment.name,
                 amount=payment.amount,
-                tenderedCash=payment.tendered_cash,
-                changeAmount=payment.change_amount,
                 transactionRef=payment.transaction_ref,
             )
             for payment in order.payments
@@ -464,10 +462,6 @@ class CheckoutService:
             new_type = line.type.value
             if payment.type == new_type:
                 continue
-            if payment.type == PaymentMethodType.CASH.value:
-                # 現金改成其他方式：收現與找零已不適用。
-                payment.tendered_cash = None
-                payment.change_amount = None
             payment.type = new_type
             payment.name = payment_name(new_type, payment.amount)
         after = _payment_snapshot(payments)
@@ -794,8 +788,6 @@ class CheckoutService:
                     type=payment.type.value,
                     name=payment.name,
                     amount=payment.amount,
-                    tendered_cash=payment.tendered_cash,
-                    change_amount=payment.change_amount,
                     transaction_ref=payment.transaction_ref,
                 )
             )

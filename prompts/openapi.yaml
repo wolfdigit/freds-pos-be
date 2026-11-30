@@ -832,7 +832,6 @@ paths:
         the stored lines in `lineNo` order and must have the same count. Amounts, line
         count, order total, status, customer spending and stock do not change. The
         server rebuilds `name` from the type (`退款` suffix when the amount is negative).
-        Changing a `cash` line to another type clears `tenderedCash` and `changeAmount`.
         Refund orders, orders with returns and zero-amount exchanges can be edited.
         A request with no type change writes nothing and returns the order unchanged.
         Otherwise one `paymentChanges` entry is recorded (who, when, before, after,
@@ -2133,11 +2132,6 @@ components:
           type: string
           example: 現金
         amount:
-          type: integer
-        tenderedCash:
-          type: integer
-          description: Cash notes received
-        changeAmount:
           type: integer
         transactionRef:
           type: string

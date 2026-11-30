@@ -156,8 +156,6 @@ class CheckoutPayment(Base):
     type: Mapped[str] = mapped_column(String(32), nullable=False)
     name: Mapped[str] = mapped_column(String(128), nullable=False)
     amount: Mapped[int] = mapped_column(Integer, nullable=False)
-    tendered_cash: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
-    change_amount: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     transaction_ref: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
 
     order: Mapped["CheckoutOrder"] = relationship("CheckoutOrder", back_populates="payments")

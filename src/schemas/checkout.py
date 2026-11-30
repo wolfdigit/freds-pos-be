@@ -32,8 +32,6 @@ class PaymentTender(BaseModel):
     type: PaymentMethodType
     name: str
     amount: int
-    tendered_cash: Optional[int] = Field(None, alias="tenderedCash")
-    change_amount: Optional[int] = Field(None, alias="changeAmount")
     transaction_ref: Optional[str] = Field(None, alias="transactionRef")
 
     @field_validator("name")
