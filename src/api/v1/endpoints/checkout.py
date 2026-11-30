@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from enum import Enum
 from typing import Optional
 
@@ -60,6 +60,10 @@ def search_checkout_orders(
     productKeyword: Optional[str] = Query(None),
     startDate: Optional[datetime] = Query(None),
     endDate: Optional[datetime] = Query(None),
+    businessDate: Optional[date] = Query(
+        None,
+        description="Taipei business day (YYYY-MM-DD): createdAt in [00:00 Asia/Taipei, next day 00:00 Asia/Taipei). Combines with startDate/endDate (AND).",
+    ),
     minAmount: Optional[int] = Query(None),
     maxAmount: Optional[int] = Query(None),
     status_filter: Optional[OrderStatusQuery] = Query(None, alias="status"),
@@ -87,6 +91,7 @@ def search_checkout_orders(
         page=page,
         page_size=pageSize,
         store_name=storeName,
+        business_date=businessDate,
     )
 
 

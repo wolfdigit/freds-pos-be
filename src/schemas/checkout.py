@@ -1,8 +1,9 @@
-from datetime import datetime
 from enum import Enum
 from typing import List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from src.core.timeutil import UtcDateTime
 
 
 # Writable types on POST /checkout/orders (sales and refunds). Matches the FE.
@@ -85,7 +86,7 @@ class PaymentChange(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     id: str
-    changed_at: datetime = Field(..., alias="changedAt")
+    changed_at: UtcDateTime = Field(..., alias="changedAt")
     changed_by: str = Field(..., alias="changedBy")
     changed_by_account_id: str = Field(..., alias="changedByAccountId")
     store_name: Optional[str] = Field(None, alias="storeName")
@@ -117,9 +118,9 @@ class CheckoutOrder(BaseModel):
     total_amount: int = Field(..., alias="totalAmount")
     payments: List[PaymentTender]
     note: str = ""
-    created_at: datetime = Field(..., alias="createdAt")
+    created_at: UtcDateTime = Field(..., alias="createdAt")
     created_by: Optional[str] = Field(None, alias="createdBy")
-    updated_at: datetime = Field(..., alias="updatedAt")
+    updated_at: UtcDateTime = Field(..., alias="updatedAt")
     updated_by: Optional[str] = Field(None, alias="updatedBy")
     payment_changes: List[PaymentChange] = Field(default_factory=list, alias="paymentChanges")
 

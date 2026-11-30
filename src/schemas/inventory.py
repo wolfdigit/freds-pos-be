@@ -1,7 +1,8 @@
-from datetime import datetime
 from typing import List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from src.core.timeutil import UtcDateTime
 
 
 StoreBindingRole = Literal["normal", "returned", "preorder"]
@@ -211,7 +212,7 @@ class InventoryReceipt(BaseModel):
     supplier: Optional[str] = None
     note: Optional[str] = None
     operator_name: str = Field(..., alias="operatorName")
-    created_at: datetime = Field(..., alias="createdAt")
+    created_at: UtcDateTime = Field(..., alias="createdAt")
     items: List[InventoryReceiptItem]
     total_quantity: int = Field(..., alias="totalQuantity")
 
@@ -222,7 +223,7 @@ class InventoryLog(BaseModel):
     id: str
     category: InventoryLogCategory
     source_type: InventoryLogSourceType = Field(..., alias="sourceType")
-    created_at: datetime = Field(..., alias="createdAt")
+    created_at: UtcDateTime = Field(..., alias="createdAt")
     operator_name: str = Field(..., alias="operatorName")
     total_qty_change: int = Field(..., alias="totalQtyChange")
     note: Optional[str] = None

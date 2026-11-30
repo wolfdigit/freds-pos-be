@@ -170,6 +170,7 @@ The `201` body is the calculated `order` only. There is no invoice and no receip
 | `productKeyword` | — | A line sku or name contains. SKU uses the catalog normalizer. |
 | `startDate` | — | Inclusive `createdAt`, ISO 8601 |
 | `endDate` | — | Exclusive upper bound, ISO 8601 |
+| `businessDate` | — | `YYYY-MM-DD` Taipei business day: `createdAt` in [00:00 `Asia/Taipei`, next day 00:00 `Asia/Taipei`). ANDed with `startDate`/`endDate`. The daily report uses it |
 | `minAmount` | — | `totalAmount ≥` |
 | `maxAmount` | — | `totalAmount ≤` |
 | `storeName` | — | `branchId =` this store. Blank = all stores. Unknown store → `404 STORE_NOT_FOUND`. Daily report store buttons use it |

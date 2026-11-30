@@ -38,7 +38,7 @@ erDiagram
 | `shipping_fee` | `Integer` | ≥ 0 |
 | `total_amount` | `Integer` | Sum of line subtotals + shipping. Points are not subtracted again here, and this column is not floored for points. A ticket may mix sale lines and return lines, so the total may be positive, zero, or negative. |
 | `note` | `Text` nullable | |
-| `business_date` | `Date` | `Asia/Taipei` calendar date of `created_at`. Used for the order number and day reports. |
+| `business_date` | `Date` | `Asia/Taipei` calendar date of `created_at`, from the same clock read as `created_at` and the order number. Day filters (`businessDate`) use the Taipei range on `created_at`, not this column. |
 | `created_at` | `DateTime` TZ | Server UTC. Sale datetime. |
 | `updated_at` | `DateTime` TZ | Insert time, then return-driven status changes |
 

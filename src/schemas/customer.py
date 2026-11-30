@@ -1,8 +1,9 @@
-from datetime import datetime
 from enum import Enum
 from typing import List, Optional
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+
+from src.core.timeutil import UtcDateTime
 
 
 class VipTier(str, Enum):
@@ -32,9 +33,9 @@ class Customer(BaseModel):
     vip_tier_name: str = Field(..., alias="vipTierName")
     total_spent: int = Field(..., alias="totalSpent", ge=0)
     note: str = ""
-    created_at: datetime = Field(..., alias="createdAt")
+    created_at: UtcDateTime = Field(..., alias="createdAt")
     created_by: Optional[str] = Field(None, alias="createdBy")
-    updated_at: datetime = Field(..., alias="updatedAt")
+    updated_at: UtcDateTime = Field(..., alias="updatedAt")
     updated_by: Optional[str] = Field(None, alias="updatedBy")
 
 

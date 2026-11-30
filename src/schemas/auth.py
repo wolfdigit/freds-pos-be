@@ -1,7 +1,8 @@
-from datetime import datetime
 from typing import Optional
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from src.core.timeutil import UtcDateTime
 
 
 class AuthUserDto(BaseModel):
@@ -16,7 +17,7 @@ class AuthUserDto(BaseModel):
 class AuthStateDto(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
-    expires_at: datetime = Field(..., alias="expiresAt")
+    expires_at: UtcDateTime = Field(..., alias="expiresAt")
     store_selected: bool = Field(..., alias="storeSelected")
     store_name: Optional[str] = Field(None, alias="storeName")
     user: AuthUserDto
