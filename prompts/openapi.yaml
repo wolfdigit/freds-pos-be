@@ -822,6 +822,71 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  /checkout/orders/{orderId}/payments:
+    patch:
+      tags: [checkout]
+      operationId: updateOrderPayments
+      summary: Change payment methods on a recorded order (daily report)
+      description: >
+        Changes only the payment type of each existing payment line. `payments` maps to
+        the stored lines in `lineNo` order and must have the same count. Amounts, line
+        count, order total, status, customer spending and stock do not change. The
+        server rebuilds `name` from the type (`退款` suffix when the amount is negative).
+        Changing a `cash` line to another type clears `tenderedCash` and `changeAmount`.
+        Refund orders, orders with returns and zero-amount exchanges can be edited.
+        A request with no type change writes nothing and returns the order unchanged.
+        Otherwise one `paymentChanges` entry is recorded (who, when, before, after,
+        optional reason) and `updatedAt` / `updatedBy` are set.
+        `admin` may edit any store's orders. `staff` may only edit orders whose
+        `branchId` is the current login store, otherwise `403 PAYMENT_EDIT_FORBIDDEN`.
+        No date limit.
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateOrderPaymentsRequest'
+            example:
+              payments:
+                - type: credit_card_physical
+              reason: 客人改刷卡
+      responses:
+        '200':
+          description: Updated order (includes paymentChanges)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CheckoutOrder'
+        '403':
+          description: Staff editing another store's order
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BusinessError'
+              example:
+                code: PAYMENT_EDIT_FORBIDDEN
+                message: 只能更改目前登入門市的單據付款方式
+        '404':
+          description: Order not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BusinessError'
+              example:
+                code: ORDER_NOT_FOUND
+                message: 找不到銷售單據
+        '422':
+          description: Line count differs from the order, unknown type, or the order has no payments
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BusinessError'
+              example:
+                code: INVALID_PAYMENT
+                message: 付款筆數必須與原單相同（1 筆）
+
   /customers:
     get:
       tags: [customers]
@@ -1476,6 +1541,8 @@ components:
         - CUSTOMER_EMAIL_DUPLICATE
         - CUSTOMER_HAS_UNFINISHED_ORDERS
         - INVALID_RETURN_CUSTOMER
+        - INVALID_PAYMENT
+        - PAYMENT_EDIT_FORBIDDEN
         - IDEMPOTENCY_CONFLICT
         - AUTH_REQUIRED
         - AUTH_NOT_CONFIGURED
@@ -2237,6 +2304,78 @@ components:
           type: string
           readOnly: true
           description: 更新人員
+        paymentChanges:
+          type: array
+          readOnly: true
+          description: 事後更改付款方式的紀錄，依時間由舊到新。
+          items:
+            $ref: '#/components/schemas/PaymentChange'
+
+    PaymentChangeLine:
+      type: object
+      required: [lineNo, type, name, amount]
+      properties:
+        lineNo:
+          type: integer
+        type:
+          type: string
+          description: Stored payment type at that time.
+        name:
+          type: string
+        amount:
+          type: integer
+
+    PaymentChange:
+      type: object
+      required: [id, changedAt, changedBy, changedByAccountId, before, after]
+      properties:
+        id:
+          type: string
+        changedAt:
+          type: string
+          format: date-time
+        changedBy:
+          type: string
+          description: Display name of the account that made the change.
+        changedByAccountId:
+          type: string
+        storeName:
+          type: string
+          nullable: true
+          description: Login store at the time of the change (admin may have none).
+        reason:
+          type: string
+          nullable: true
+        before:
+          type: array
+          items:
+            $ref: '#/components/schemas/PaymentChangeLine'
+        after:
+          type: array
+          items:
+            $ref: '#/components/schemas/PaymentChangeLine'
+
+    UpdatePaymentLine:
+      type: object
+      required: [type]
+      properties:
+        type:
+          $ref: '#/components/schemas/PaymentMethodType'
+
+    UpdateOrderPaymentsRequest:
+      type: object
+      required: [payments]
+      properties:
+        payments:
+          type: array
+          minItems: 1
+          description: One entry per stored payment line, in lineNo order.
+          items:
+            $ref: '#/components/schemas/UpdatePaymentLine'
+        reason:
+          type: string
+          maxLength: 500
+          description: Optional. Blank is stored as null.
 
     CreateOrderItemPayload:
       type: object

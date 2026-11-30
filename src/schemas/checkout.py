@@ -72,6 +72,30 @@ class CheckoutOrderItem(BaseModel):
     inventory_location_name: Optional[str] = Field(None, alias="inventoryLocationName")
 
 
+class PaymentChangeLine(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    line_no: int = Field(..., alias="lineNo")
+    type: str
+    name: str
+    amount: int
+
+
+class PaymentChange(BaseModel):
+    """一次事後更改付款方式。before/after 是整張單的付款明細，依 lineNo 對應。"""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    id: str
+    changed_at: datetime = Field(..., alias="changedAt")
+    changed_by: str = Field(..., alias="changedBy")
+    changed_by_account_id: str = Field(..., alias="changedByAccountId")
+    store_name: Optional[str] = Field(None, alias="storeName")
+    reason: Optional[str] = None
+    before: List[PaymentChangeLine]
+    after: List[PaymentChangeLine]
+
+
 class CheckoutOrder(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
@@ -99,6 +123,7 @@ class CheckoutOrder(BaseModel):
     created_by: Optional[str] = Field(None, alias="createdBy")
     updated_at: datetime = Field(..., alias="updatedAt")
     updated_by: Optional[str] = Field(None, alias="updatedBy")
+    payment_changes: List[PaymentChange] = Field(default_factory=list, alias="paymentChanges")
 
 
 class CheckoutReceipt(BaseModel):
@@ -144,6 +169,29 @@ class CreateOrderRequest(BaseModel):
     shipping_fee: int = Field(..., alias="shippingFee", ge=0)
     payments: List[PaymentTender] = Field(..., min_length=1)
     note: str = ""
+
+
+class UpdatePaymentLine(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    type: PaymentMethodType
+
+
+class UpdateOrderPaymentsRequest(BaseModel):
+    """事後更改付款方式。payments 依原單付款順序（lineNo）一一對應，只能改方式，筆數與金額不變。"""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    payments: List[UpdatePaymentLine] = Field(..., min_length=1)
+    reason: Optional[str] = Field(None, max_length=500)
+
+    @field_validator("reason")
+    @classmethod
+    def blank_reason_is_none(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        stripped = value.strip()
+        return stripped or None
 
 
 class CheckoutOrderSearchResponse(BaseModel):

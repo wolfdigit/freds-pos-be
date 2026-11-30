@@ -12,6 +12,7 @@ from src.schemas.checkout import (
     CheckoutReceipt,
     CreateOrderRequest,
     OrderStatus,
+    UpdateOrderPaymentsRequest,
 )
 from src.services.checkout_service import CheckoutService
 
@@ -101,3 +102,18 @@ def get_checkout_order(
     _user=Depends(require_business_user),
 ) -> CheckoutOrder:
     return CheckoutService(db).get_by_id(orderId)
+
+
+@router.patch(
+    "/orders/{orderId}/payments",
+    response_model=CheckoutOrder,
+    response_model_by_alias=True,
+    summary="Change payment methods on a recorded order",
+)
+def update_checkout_order_payments(
+    body: UpdateOrderPaymentsRequest,
+    orderId: str = Path(...),
+    db: Session = Depends(get_db),
+    user=Depends(require_business_user),
+) -> CheckoutOrder:
+    return CheckoutService(db).update_payments(orderId, body, principal=user)

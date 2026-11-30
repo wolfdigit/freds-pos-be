@@ -15,7 +15,12 @@ from sqlalchemy.orm import Session, selectinload
 from sqlalchemy.sql.elements import ColumnElement
 
 from src.core.exceptions import BusinessException
-from src.models.checkout import CheckoutOrder, CheckoutOrderItem, CheckoutPayment
+from src.models.checkout import (
+    CheckoutOrder,
+    CheckoutOrderItem,
+    CheckoutPayment,
+    CheckoutPaymentChange,
+)
 from src.models.customer import Customer
 from src.models.product import Product
 from src.models.system import StoreBranch, StoreProduct
@@ -27,8 +32,11 @@ from src.schemas.checkout import (
     CreateOrderItem,
     CreateOrderRequest,
     OrderStatus,
+    PaymentChange,
+    PaymentChangeLine,
     PaymentMethodType,
     PaymentTender,
+    UpdateOrderPaymentsRequest,
 )
 from src.schemas.common import BusinessErrorCode
 from src.services.auth_service import AuthService, Principal
@@ -43,6 +51,23 @@ PRODUCT_FKS = (
     "checkout_order_item_product_id_fkey",
 )
 _FK_PRODUCT_ID_RE = re.compile(r"Key \(product_id\)=\(([^)]*)\)")
+
+# 付款方式顯示名稱，跟前端 PAYMENT_METHOD_LABELS 一致。事後更改付款方式時由這裡重新產生 name。
+PAYMENT_METHOD_LABELS = {
+    PaymentMethodType.CASH.value: "現金",
+    PaymentMethodType.BANK_TRANSFER_CTBC.value: "轉帳(中信)",
+    PaymentMethodType.BANK_TRANSFER_UBOT.value: "轉帳(聯邦)",
+    PaymentMethodType.CREDIT_CARD_PHYSICAL.value: "信用卡",
+    PaymentMethodType.CREDIT_CARD_ONLINE.value: "官網刷卡",
+    PaymentMethodType.LINE_PAY.value: "LINE Pay",
+    PaymentMethodType.COD.value: "貨到付款",
+}
+
+
+def payment_name(payment_type: str, amount: int) -> str:
+    """跟結帳畫面相同：退款（負數）加「退款」字尾。"""
+    label = PAYMENT_METHOD_LABELS[payment_type]
+    return f"{label}退款" if amount < 0 else label
 
 
 @dataclass
@@ -86,6 +111,7 @@ def _order_options():
     return (
         selectinload(CheckoutOrder.items),
         selectinload(CheckoutOrder.payments),
+        selectinload(CheckoutOrder.payment_changes),
     )
 
 
@@ -164,6 +190,39 @@ def _to_order_schema(order: CheckoutOrder) -> CheckoutOrderSchema:
         createdBy=order.created_by,
         updatedAt=order.updated_at,
         updatedBy=order.updated_by,
+        paymentChanges=[_to_change_schema(change) for change in order.payment_changes],
+    )
+
+
+def _as_utc(value: datetime) -> datetime:
+    # SQLite 讀回來沒有時區；寫入時一律是 UTC。
+    return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+
+
+def _change_lines(raw: str) -> List[PaymentChangeLine]:
+    return [PaymentChangeLine(**line) for line in json.loads(raw)]
+
+
+def _to_change_schema(change: CheckoutPaymentChange) -> PaymentChange:
+    return PaymentChange(
+        id=change.id,
+        changedAt=_as_utc(change.changed_at),
+        changedBy=change.changed_by_name,
+        changedByAccountId=change.changed_by_account_id,
+        storeName=change.store_name,
+        reason=change.reason,
+        before=_change_lines(change.before_json),
+        after=_change_lines(change.after_json),
+    )
+
+
+def _payment_snapshot(payments: Sequence[CheckoutPayment]) -> str:
+    return json.dumps(
+        [
+            {"lineNo": p.line_no, "type": p.type, "name": p.name, "amount": p.amount}
+            for p in payments
+        ],
+        ensure_ascii=False,
     )
 
 
@@ -358,6 +417,81 @@ class CheckoutService:
             pageSize=page_size,
             total=total,
         )
+
+    def update_payments(
+        self,
+        order_id: str,
+        data: UpdateOrderPaymentsRequest,
+        *,
+        principal: Principal,
+    ) -> CheckoutOrderSchema:
+        """事後更改付款方式：只能改每筆付款的方式，筆數與金額不變。沒有變動時不寫入。"""
+        # 先鎖訂單列，同時送出的兩次修改依序處理，紀錄的「改前」才會正確。
+        order = self.db.scalar(
+            select(CheckoutOrder).where(CheckoutOrder.id == order_id).with_for_update()
+        )
+        if order is None:
+            _raise(404, BusinessErrorCode.ORDER_NOT_FOUND, "找不到銷售單據")
+        if principal.role != "admin":
+            login_store = (principal.store_name or "").strip()
+            if not login_store or order.branch_id != login_store:
+                _raise(
+                    403,
+                    BusinessErrorCode.PAYMENT_EDIT_FORBIDDEN,
+                    "只能更改目前登入門市的單據付款方式",
+                )
+        payments = list(
+            self.db.scalars(
+                select(CheckoutPayment)
+                .where(CheckoutPayment.order_id == order.id)
+                .order_by(CheckoutPayment.line_no)
+            ).all()
+        )
+        if not payments:
+            _raise(422, BusinessErrorCode.INVALID_PAYMENT, "這張單據沒有付款明細，無法更改")
+        if len(data.payments) != len(payments):
+            _raise(
+                422,
+                BusinessErrorCode.INVALID_PAYMENT,
+                f"付款筆數必須與原單相同（{len(payments)} 筆）",
+            )
+        if all(p.type == line.type.value for p, line in zip(payments, data.payments)):
+            self.db.rollback()
+            return self.get_by_id(order_id)
+
+        before = _payment_snapshot(payments)
+        for payment, line in zip(payments, data.payments):
+            new_type = line.type.value
+            if payment.type == new_type:
+                continue
+            if payment.type == PaymentMethodType.CASH.value:
+                # 現金改成其他方式：收現與找零已不適用。
+                payment.tendered_cash = None
+                payment.change_amount = None
+            payment.type = new_type
+            payment.name = payment_name(new_type, payment.amount)
+        after = _payment_snapshot(payments)
+
+        now = datetime.now(timezone.utc)
+        operator = (principal.name or "").strip() or principal.email
+        self.db.add(
+            CheckoutPaymentChange(
+                id=_new_id("pch"),
+                order_id=order.id,
+                changed_at=now,
+                changed_by_account_id=principal.account_id,
+                changed_by_name=operator,
+                store_name=(principal.store_name or "").strip() or None,
+                before_json=before,
+                after_json=after,
+                reason=data.reason,
+            )
+        )
+        order.updated_at = now
+        order.updated_by = operator
+        self.db.commit()
+        self.db.expire_all()
+        return self.get_by_id(order_id)
 
     def _get_by_id_or_raise(self, order_id: str) -> CheckoutOrder:
         order = self.db.scalar(

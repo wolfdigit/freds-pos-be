@@ -74,6 +74,12 @@ class CheckoutOrder(Base):
         cascade="all, delete-orphan",
         order_by="CheckoutPayment.line_no",
     )
+    payment_changes: Mapped[List["CheckoutPaymentChange"]] = relationship(
+        "CheckoutPaymentChange",
+        back_populates="order",
+        cascade="all, delete-orphan",
+        order_by="CheckoutPaymentChange.changed_at",
+    )
 
 
 class CheckoutOrderItem(Base):
@@ -159,3 +165,29 @@ class CheckoutPayment(Base):
     __table_args__ = (
         UniqueConstraint("order_id", "line_no", name="uq_checkout_payment_line"),
     )
+
+
+class CheckoutPaymentChange(Base):
+    """事後更改付款方式的紀錄。before/after 是整張單的付款明細（JSON 陣列）。"""
+
+    __tablename__ = "checkout_payment_change"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    order_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("checkout_order.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    changed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utc_now
+    )
+    changed_by_account_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    changed_by_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    # 修改當下的登入門市（管理員可能沒有選門市）。
+    store_name: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    before_json: Mapped[str] = mapped_column(Text, nullable=False)
+    after_json: Mapped[str] = mapped_column(Text, nullable=False)
+    reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+    order: Mapped["CheckoutOrder"] = relationship("CheckoutOrder", back_populates="payment_changes")
