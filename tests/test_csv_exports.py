@@ -116,6 +116,18 @@ def test_exports_require_the_same_session_as_the_lists(client, google_jwks):
         _rows(opened)
 
 
+def test_cross_origin_export_exposes_content_disposition(client, google_jwks):
+    """The Vercel FE reads the filename cross-origin, so CORS must expose Content-Disposition."""
+    headers, _shelf, _token = _ready(client, google_jwks)
+    origin = "https://freds-pos.vercel.app"
+    response = client.get("/api/v1/customers/export", headers={**headers, "Origin": origin})
+    _rows(response)
+    _filename(response, "會員清單")
+    assert response.headers.get("access-control-allow-origin") == origin
+    exposed = [name.strip().lower() for name in response.headers.get("access-control-expose-headers", "").split(",")]
+    assert "content-disposition" in exposed
+
+
 def test_order_export_filters_detail_and_injection(client, google_jwks):
     headers, shelf, token = _ready(client, google_jwks)
     dangerous = _product(client, token, "SKU-EQ")
