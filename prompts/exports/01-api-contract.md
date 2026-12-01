@@ -90,7 +90,7 @@ Same query as `GET /customers`: `keyword`, `vipTier`. Sort is name, then id.
 
 `姓名`, `電話`, `信箱`, `會員等級`, `累積消費`, `備註`, `建檔時間`, `建檔人員`, `更新時間`, `更新人員`, `訂單數`, `退貨單數`, `最近消費時間`, `最後消費門市`
 
-There is no points balance on a member (`rewardPoints` is not stored), so there is no 點數 column. 累積消費 is `totalSpent`. 會員等級 is the display name (`普通`, `待觀察`, `封鎖`). 訂單數 and 退貨單數 count orders bound to this member (a return order is one with a negative line). 最近消費時間 and 最後消費門市 come from that member's newest order. Walk-in orders are not included. Empty when the member has no orders.
+There is no points balance on a member (`rewardPoints` is not stored), so there is no 點數 column. 累積消費 is `totalSpent`. 會員等級 is the display name (`普通`, `待觀察`, `封鎖`). 訂單數 counts this member's sales orders (an order with at least one positive line); a pure return order (every line negative) is not counted. 退貨單數 counts this member's orders with a negative line. 最近消費時間 and 最後消費門市 come from that member's newest order. Walk-in orders are not included. Empty when the member has no orders.
 
 ## 門市商品清單
 

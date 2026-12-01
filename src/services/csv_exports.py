@@ -557,9 +557,24 @@ def export_daily_report(db: Session, *, payment_method: Optional[str], **filters
 
 
 def _customer_order_stats(db: Session, customer_ids: Sequence[str]) -> dict:
-    """訂單數, 退貨單數, 最近消費時間, 最後消費門市. Walk-in orders are not included."""
+    """訂單數, 退貨單數, 最近消費時間, 最後消費門市. Walk-in orders are not included.
+
+    訂單數 counts sales orders only: an order with at least one sold line (quantity > 0).
+    A pure return ticket (every line negative) is left out of 訂單數 and counted in 退貨單數.
+    """
     if not customer_ids:
         return {}
+    sales = dict(
+        db.execute(
+            select(CheckoutOrder.customer_id, func.count(func.distinct(CheckoutOrder.id)))
+            .join(
+                CheckoutOrderItem,
+                and_(CheckoutOrderItem.order_id == CheckoutOrder.id, CheckoutOrderItem.quantity > 0),
+            )
+            .where(CheckoutOrder.customer_id.in_(customer_ids))
+            .group_by(CheckoutOrder.customer_id)
+        ).all()
+    )
     counts = db.execute(
         select(
             CheckoutOrder.customer_id,
@@ -598,8 +613,13 @@ def _customer_order_stats(db: Session, customer_ids: Sequence[str]) -> dict:
         db.execute(select(ranked.c.customer_id, ranked.c.branch_name).where(ranked.c.rn == 1)).all()
     )
     return {
-        customer_id: (int(count), int(returns.get(customer_id, 0)), last_at, latest.get(customer_id, "") or "")
-        for customer_id, count, last_at in counts
+        customer_id: (
+            int(sales.get(customer_id, 0)),
+            int(returns.get(customer_id, 0)),
+            last_at,
+            latest.get(customer_id, "") or "",
+        )
+        for customer_id, _all_orders, last_at in counts
     }
 
 

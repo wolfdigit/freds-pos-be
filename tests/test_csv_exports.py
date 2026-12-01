@@ -545,6 +545,51 @@ def test_customer_export_filters_existing_fields(client, google_jwks):
     assert [row[0] for row in tier[1:]] == ["'=cmd"]
 
 
+def test_customer_export_order_count_leaves_out_pure_return_tickets(client, google_jwks):
+    headers, _shelf, token = _ready(client, google_jwks)
+    product_id = _product(client, token, "SKU-CNT")
+    member = client.post("/api/v1/customers", json={"name": "退貨測試", "phone": "0912000222"}, headers=headers)
+    assert member.status_code == 201, member.text
+    customer_id = member.json()["id"]
+    orders = []
+    for _ in range(2):
+        sale = client.post(
+            "/api/v1/checkout/orders",
+            json={
+                "customerId": customer_id,
+                "items": [{"productId": product_id, "quantity": 1}],
+                "shippingFee": 0,
+                "payments": [{"type": "cash", "name": "現金", "amount": 100}],
+            },
+            headers=headers,
+        )
+        assert sale.status_code == 201, sale.text
+        orders.append(sale.json()["order"])
+    refund = client.post(
+        "/api/v1/checkout/orders",
+        json={
+            "customerId": customer_id,
+            "items": [{
+                "productId": product_id,
+                "quantity": -1,
+                "originalOrderId": orders[0]["id"],
+                "originalOrderItemId": orders[0]["items"][0]["id"],
+            }],
+            "shippingFee": 0,
+            "payments": [{"type": "cash", "name": "現金退款", "amount": -100}],
+        },
+        headers=headers,
+    )
+    assert refund.status_code == 201, refund.text
+
+    table = _rows(client.get("/api/v1/customers/export", params={"keyword": "退貨測試"}, headers=headers))
+    columns = _index(table[0])
+    assert len(table) == 2
+    row = table[1]
+    assert row[columns["訂單數"]] == "2"
+    assert row[columns["退貨單數"]] == "1"
+
+
 def test_store_product_export_round_trips_through_import(client, google_jwks):
     _admin, staff, _token, ids, _main, popup_shelf = _store_setup(client, google_jwks)
     renamed = client.put(f"/api/v1/products/{ids['A']}", json={"name": "=GT"}, headers=staff)
