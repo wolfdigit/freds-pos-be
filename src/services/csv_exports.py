@@ -4,11 +4,15 @@ from __future__ import annotations
 
 from typing import Iterator, Optional, Sequence
 
-from sqlalchemy import select
+from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
 from src.db.session import SessionFactory
+from src.models.checkout import CheckoutOrder, CheckoutOrderItem
+from src.models.customer import Customer
 from src.models.product import Product
+from src.models.system import StoreBranch
+from src.schemas.customer import VipTier
 from src.services.checkout_service import CheckoutService, DailySummaryRow
 from src.services.csv_export import csv_response, format_taipei, iter_csv
 from src.services.customer_service import VIP_TIER_NAME_MAP, CustomerService
@@ -18,49 +22,80 @@ from src.services.store_product_service import StoreProductService
 
 _PAGE = 100
 
+# One row per order line. Order fields repeat on every line of that order.
+# `detail` is accepted and ignored; both values use this header and filename 銷售訂單.
 ORDER_COLUMNS = [
     "訂單編號",
-    "時間",
+    "建立時間",
+    "更新時間",
     "門市",
     "收銀員",
-    "會員",
-    "電話",
-    "金額",
-    "商品小計",
-    "折讓",
-    "點數折抵",
+    "建檔人員",
+    "更新人員",
+    "訂單狀態",
+    "會員姓名",
+    "會員電話",
+    "會員等級",
+    "商品小計(改價後)",
+    "手動改價折讓",
+    "點數折抵總額",
     "運費",
+    "實收總額",
     "付款方式",
-    "退貨狀態",
-    "退貨件數",
-    "備註",
-]
-ORDER_DETAIL_COLUMNS = [
-    "訂單編號",
-    "時間",
-    "門市",
-    "會員",
+    "現金",
+    "轉帳(中信)",
+    "轉帳(聯邦)",
+    "信用卡",
+    "官網刷卡",
+    "LINE Pay",
+    "貨到付款",
+    "付款交易參考碼",
+    "曾更改付款方式",
+    "訂單退貨總件數",
+    "訂單備註",
     "SKU",
     "條碼",
+    "廠牌",
+    "比例",
     "品名",
     "數量",
-    "單價",
-    "小計",
-    "點數折抵",
+    "定價(改價前)",
+    "成交單價(改價後)",
+    "是否手動改價",
+    "改價原因",
+    "品項小計(改價後)",
+    "是否點數折抵",
+    "品項點數折抵金額",
     "預購取貨",
-    "退貨",
+    "是否退貨列",
+    "已退貨數量",
+    "退貨回補庫存",
+    "退貨原因",
+    "原訂單編號",
+    "扣庫地點",
+    "品項備註",
 ]
-PRODUCT_COLUMNS = ["SKU", "條碼", "品名", "廠牌", "比例", "門市定價"]
+PRODUCT_LEAD = ["SKU", "條碼", "品名", "廠牌", "比例", "規格", "材質", "顏色", "門市定價", "VIP價", "狀態", "備註"]
+PRODUCT_TAIL = ["總庫存", "建檔時間", "建檔人員", "更新時間", "更新人員"]
 LOG_COLUMNS = [
     "單據類型",
+    "來源類型",
     "時間",
     "單號/訂單編號",
+    "門市",
+    "供應商",
     "來源地點",
     "目的地點",
     "SKU",
+    "條碼",
+    "廠牌",
     "品名",
+    "異動前數量",
+    "異動後數量",
     "數量變化",
-    "原因",
+    "整單總異動量",
+    "異動摘要",
+    "原因/備註",
     "操作人",
 ]
 DAILY_COLUMNS = [
@@ -71,6 +106,10 @@ DAILY_COLUMNS = [
     "銷售件數",
     "折讓",
     "點數折抵",
+    "運費總計",
+    "毛銷售額(改價前)",
+    "淨銷售件數",
+    "客單價",
     "退貨件數",
     "退貨單數",
     "退貨金額",
@@ -99,15 +138,28 @@ CUSTOMER_COLUMNS = [
     "建檔人員",
     "更新時間",
     "更新人員",
+    "訂單數",
+    "退貨單數",
+    "最近消費時間",
+    "最後消費門市",
 ]
-# Same columns the store-product import reads (Excel headers plus 品牌, which the API row carries).
+# The first seven columns are what the store-product import reads.
 # 庫存量 is 0: import adds that number to stock, so a re-import of this file does not change quantities.
 STORE_PRODUCT_COLUMNS = ["商品編號", "商品名稱", "售價1", "條碼", "品牌", "是否庫存", "庫存量"]
+STORE_PRODUCT_EXTRA = ["比例", "規格", "材質", "顏色", "VIP價", "門市現有庫存", "總庫存", "狀態", "備註", "建檔時間", "更新時間"]
 
 _STATUS_LABELS = {
     "completed": "正常完成",
     "partially_refunded": "部分已退款",
     "refunded": "已全額退款",
+}
+_PRODUCT_STATUS = {"active": "上架", "deleted": "已下架"}
+_SOURCE_LABELS = {
+    "receipt": "進貨",
+    "adjustment": "調整",
+    "transfer": "調撥",
+    "checkout_order": "結帳",
+    "import": "匯入",
 }
 _PAYMENT_LABELS = {payment_type: label for label, types in PAYMENT_COLUMNS for payment_type in types}
 
@@ -129,25 +181,16 @@ def _payment_text(payments) -> str:
     return "、".join(parts)
 
 
-def _order_row(order) -> list:
-    returned = sum(abs(item.quantity) for item in order.items if item.quantity < 0)
-    return [
-        order.order_number,
-        format_taipei(order.created_at),
-        order.branch_name,
-        order.cashier_name,
-        order.customer_name or "散客",
-        order.customer_phone or "",
-        order.total_amount,
-        order.items_subtotal,
-        order.discount_amount,
-        order.points_discount_amount,
-        order.shipping_fee,
-        _payment_text(order.payments),
-        _STATUS_LABELS.get(_enum(order.status), _enum(order.status)),
-        returned,
-        order.note or "",
-    ]
+def _payment_amounts(payments) -> list[int]:
+    totals: dict[str, int] = {}
+    for payment in payments:
+        key = _enum(payment.type)
+        totals[key] = totals.get(key, 0) + payment.amount
+    return [sum(totals.get(payment_type, 0) for payment_type in types) for _label, types in PAYMENT_COLUMNS]
+
+
+def _payment_refs(payments) -> str:
+    return "、".join(ref for payment in payments if (ref := (payment.transaction_ref or "").strip()))
 
 
 def _line_points(item) -> int:
@@ -156,49 +199,124 @@ def _line_points(item) -> int:
     return (item.original_price - item.unit_price) * item.quantity
 
 
-def _detail_row(order, item, barcode: str) -> list:
+def _restock_label(item) -> str:
+    if item.quantity >= 0:
+        return ""
+    return "否" if item.restock is False else "是"
+
+
+def _tier_name(raw: Optional[str]) -> str:
+    if not raw:
+        return ""
+    try:
+        return VIP_TIER_NAME_MAP[VipTier(raw)]
+    except ValueError:
+        return raw
+
+
+def _product_status(value) -> str:
+    raw = _enum(value)
+    return _PRODUCT_STATUS.get(raw, raw)
+
+
+def _lookup_map(db: Session, statement) -> dict:
+    return {key: value for key, value in db.execute(statement).all()}
+
+
+def _order_line_row(order, item, barcode: str, tier: str, original_number: str) -> list:
+    # Sale lines: units later returned. Return lines: units this ticket returns.
+    returned = sum(line.returned_quantity for line in order.items if line.quantity > 0) + sum(
+        abs(line.quantity) for line in order.items if line.quantity < 0
+    )
     return [
         order.order_number,
         format_taipei(order.created_at),
+        format_taipei(order.updated_at),
         order.branch_name,
-        order.customer_name or "散客",
+        order.cashier_name,
+        order.created_by or "",
+        order.updated_by or "",
+        _STATUS_LABELS.get(_enum(order.status), _enum(order.status)),
+        order.customer_name or "",
+        order.customer_phone or "",
+        tier,
+        order.items_subtotal,
+        order.discount_amount,
+        order.points_discount_amount,
+        order.shipping_fee,
+        order.total_amount,
+        _payment_text(order.payments),
+        *_payment_amounts(order.payments),
+        _payment_refs(order.payments),
+        _yes(bool(order.payment_changes)),
+        returned,
+        order.note or "",
         item.sku,
         barcode,
+        item.brand or "",
+        item.scale or "",
         item.name,
         item.quantity,
+        item.original_price,
         item.unit_price,
+        _yes(bool(item.is_manual_price)),
+        item.price_diff_reason or "",
         item.subtotal,
+        _yes(bool(item.points_discount_applied)),
         _line_points(item),
         _yes(bool(item.preorder_pickup)),
         _yes(item.quantity < 0),
+        item.returned_quantity,
+        _restock_label(item),
+        item.return_reason or "",
+        original_number,
+        item.inventory_location_name or "",
+        item.note or "",
     ]
 
 
-def _barcodes(db: Session, product_ids: set[str]) -> dict[str, str]:
-    if not product_ids:
-        return {}
-    rows = db.execute(select(Product.id, Product.barcode).where(Product.id.in_(product_ids))).all()
-    return {product_id: barcode or "" for product_id, barcode in rows}
-
-
-def _iter_order_rows(service: CheckoutService, filters: dict, detail: bool) -> Iterator[list]:
+def _iter_order_rows(service: CheckoutService, filters: dict) -> Iterator[list]:
     page = 1
     while True:
         result = service.search(**filters, page=page, page_size=_PAGE)
         if not result.items:
             break
-        barcodes: dict[str, str] = {}
-        if detail:
-            barcodes = _barcodes(
+        product_ids = {item.product_id for order in result.items for item in order.items}
+        customer_ids = {order.customer_id for order in result.items if order.customer_id}
+        original_ids = {
+            item.original_order_id
+            for order in result.items
+            for item in order.items
+            if item.original_order_id
+        }
+        barcodes = (
+            _lookup_map(service.db, select(Product.id, Product.barcode).where(Product.id.in_(product_ids)))
+            if product_ids
+            else {}
+        )
+        tiers = (
+            _lookup_map(service.db, select(Customer.id, Customer.vip_tier).where(Customer.id.in_(customer_ids)))
+            if customer_ids
+            else {}
+        )
+        original_numbers = (
+            _lookup_map(
                 service.db,
-                {item.product_id for order in result.items for item in order.items},
+                select(CheckoutOrder.id, CheckoutOrder.order_number).where(CheckoutOrder.id.in_(original_ids)),
             )
+            if original_ids
+            else {}
+        )
         for order in result.items:
-            if detail:
-                for item in order.items:
-                    yield _detail_row(order, item, barcodes.get(item.product_id, ""))
-            else:
-                yield _order_row(order)
+            tier = _tier_name(tiers.get(order.customer_id)) if order.customer_id else ""
+            for item in order.items:
+                yield _order_line_row(
+                    order,
+                    item,
+                    barcodes.get(item.product_id) or "",
+                    tier,
+                    original_numbers.get(item.original_order_id, "") if item.original_order_id else "",
+                )
         if page * _PAGE >= result.total:
             break
         page += 1
@@ -218,21 +336,21 @@ def _stream(validate, rows_for, header: Sequence[str], download_name: str):
     return csv_response(chunks(), download_name)
 
 
-def export_orders(db: Session, *, detail: bool, **filters):
-    header = ORDER_DETAIL_COLUMNS if detail else ORDER_COLUMNS
-    name = "訂單明細" if detail else "銷售訂單"
+def export_orders(db: Session, *, detail: bool = False, **filters):
+    """`detail` is kept for older clients. Omitted, false, and true all return one row per line."""
+    del detail
 
     def validate() -> None:
         CheckoutService(db).search(**filters, page=1, page_size=1)
 
     def rows_for(db2: Session):
-        return _iter_order_rows(CheckoutService(db2), filters, detail)
+        return _iter_order_rows(CheckoutService(db2), filters)
 
-    return _stream(validate, rows_for, header, name)
+    return _stream(validate, rows_for, ORDER_COLUMNS, "銷售訂單")
 
 
 def _product_header(locations) -> list[str]:
-    return [*PRODUCT_COLUMNS, *[location.name for location in locations], "合計"]
+    return [*PRODUCT_LEAD, *[location.name for location in locations], *PRODUCT_TAIL]
 
 
 def _iter_product_rows(service: ProductService, filters: dict, location_ids: Sequence[str]) -> Iterator[list]:
@@ -249,9 +367,19 @@ def _iter_product_rows(service: ProductService, filters: dict, location_ids: Seq
                 product.name,
                 product.brand,
                 product.scale or "",
+                product.spec or "",
+                product.material or "",
+                product.color or "",
                 product.list_price,
+                "" if product.vip_price is None else product.vip_price,
+                _product_status(product.status),
+                product.note or "",
                 *[quantities.get(location_id, 0) for location_id in location_ids],
                 product.total_inventory,
+                format_taipei(product.created_at),
+                product.created_by or "",
+                format_taipei(product.updated_at),
+                product.updated_by or "",
             ]
         if page * _PAGE >= result.total:
             break
@@ -337,6 +465,18 @@ def _qty_change(changes) -> int:
     return sum(change.diff for change in changes)
 
 
+def _before_after(changes) -> tuple[object, object]:
+    if not changes:
+        return "", ""
+    if len(changes) == 1:
+        return changes[0].old_qty, changes[0].new_qty
+    source = next((change for change in changes if change.diff < 0), None)
+    if source is not None and _is_transfer(changes):
+        return source.old_qty, source.new_qty
+    primary = max(changes, key=lambda change: abs(change.diff))
+    return primary.old_qty, primary.new_qty
+
+
 def _iter_log_rows(service: InventoryService, filters: dict) -> Iterator[list]:
     page = 1
     while True:
@@ -344,17 +484,28 @@ def _iter_log_rows(service: InventoryService, filters: dict) -> Iterator[list]:
         if not result.items:
             break
         for log in result.items:
+            source_type = _enum(log.source_type)
             for item in log.items:
                 source, destination = _route(item.changes)
+                before, after = _before_after(item.changes)
                 yield [
-                    _log_type(log.source_type, item.changes),
+                    _log_type(source_type, item.changes),
+                    _SOURCE_LABELS.get(source_type, source_type),
                     format_taipei(log.created_at),
                     log.order_number or "",
+                    log.branch_name or "",
+                    log.supplier or "",
                     source,
                     destination,
                     item.sku,
+                    item.barcode or "",
+                    item.brand or "",
                     item.name,
+                    before,
+                    after,
                     _qty_change(item.changes),
+                    log.total_qty_change,
+                    item.summary_text or "",
                     log.note or "",
                     log.operator_name,
                 ]
@@ -385,6 +536,10 @@ def _daily_row(row: DailySummaryRow) -> list:
         row.sold_qty,
         row.discount,
         row.points,
+        row.shipping,
+        row.gross,
+        row.net_qty,
+        "" if row.average_ticket is None else row.average_ticket,
         row.returned_qty,
         row.return_orders,
         row.refund_amount,
@@ -401,13 +556,62 @@ def export_daily_report(db: Session, *, payment_method: Optional[str], **filters
     return csv_response(iter_csv(header, (_daily_row(row) for row in rows)), "每日報表")
 
 
+def _customer_order_stats(db: Session, customer_ids: Sequence[str]) -> dict:
+    """訂單數, 退貨單數, 最近消費時間, 最後消費門市. Walk-in orders are not included."""
+    if not customer_ids:
+        return {}
+    counts = db.execute(
+        select(
+            CheckoutOrder.customer_id,
+            func.count(CheckoutOrder.id),
+            func.max(CheckoutOrder.created_at),
+        )
+        .where(CheckoutOrder.customer_id.in_(customer_ids))
+        .group_by(CheckoutOrder.customer_id)
+    ).all()
+    returns = dict(
+        db.execute(
+            select(CheckoutOrder.customer_id, func.count(func.distinct(CheckoutOrder.id)))
+            .join(
+                CheckoutOrderItem,
+                and_(CheckoutOrderItem.order_id == CheckoutOrder.id, CheckoutOrderItem.quantity < 0),
+            )
+            .where(CheckoutOrder.customer_id.in_(customer_ids))
+            .group_by(CheckoutOrder.customer_id)
+        ).all()
+    )
+    ranked = (
+        select(
+            CheckoutOrder.customer_id.label("customer_id"),
+            CheckoutOrder.branch_name.label("branch_name"),
+            func.row_number()
+            .over(
+                partition_by=CheckoutOrder.customer_id,
+                order_by=(CheckoutOrder.created_at.desc(), CheckoutOrder.id.desc()),
+            )
+            .label("rn"),
+        )
+        .where(CheckoutOrder.customer_id.in_(customer_ids))
+        .subquery()
+    )
+    latest = dict(
+        db.execute(select(ranked.c.customer_id, ranked.c.branch_name).where(ranked.c.rn == 1)).all()
+    )
+    return {
+        customer_id: (int(count), int(returns.get(customer_id, 0)), last_at, latest.get(customer_id, "") or "")
+        for customer_id, count, last_at in counts
+    }
+
+
 def _iter_customer_rows(service: CustomerService, filters: dict) -> Iterator[list]:
     page = 1
     while True:
         result = service.search(**filters, page=page, page_size=_PAGE)
         if not result.items:
             break
+        stats = _customer_order_stats(service.db, [customer.id for customer in result.items])
         for customer in result.items:
+            order_count, return_count, last_at, last_store = stats.get(customer.id, (0, 0, None, ""))
             tier = customer.vip_tier
             yield [
                 customer.name,
@@ -420,6 +624,10 @@ def _iter_customer_rows(service: CustomerService, filters: dict) -> Iterator[lis
                 customer.created_by or "",
                 format_taipei(customer.updated_at),
                 customer.updated_by or "",
+                order_count,
+                return_count,
+                format_taipei(last_at),
+                last_store,
             ]
         if page * _PAGE >= result.total:
             break
@@ -443,8 +651,37 @@ def _iter_store_product_rows(service: StoreProductService, store_name: str, keyw
         result = service.page(store_name, keyword=keyword, in_list=in_list, page=page, page_size=_PAGE)
         if not result.items:
             break
+        product_ids = [item.product_id for item in result.items]
+        products = {
+            product.id: product
+            for product in service.db.scalars(select(Product).where(Product.id.in_(product_ids))).unique().all()
+        }
+        store = service.db.get(StoreBranch, store_name)
+        location_id = store.inventory_location_id if store is not None else None
         for item in result.items:
-            yield [item.sku, item.name, item.list_price, item.barcode or "", item.brand, 1, 0]
+            product = products.get(item.product_id)
+            quantities = {row.location: row.quantity for row in (product.inventories if product is not None else [])}
+            store_qty = quantities.get(location_id, 0) if location_id else 0
+            yield [
+                item.sku,
+                item.name,
+                item.list_price,
+                item.barcode or "",
+                item.brand,
+                1,
+                0,
+                ((product.scale if product is not None else item.scale) or ""),
+                (product.spec or "") if product is not None else "",
+                (product.material or "") if product is not None else "",
+                (product.color or "") if product is not None else "",
+                "" if product is None or product.vip_price is None else product.vip_price,
+                store_qty,
+                sum(quantities.values()),
+                _product_status(product.status) if product is not None else "",
+                (product.note or "") if product is not None else "",
+                format_taipei(product.created_at) if product is not None else "",
+                format_taipei(product.updated_at) if product is not None else "",
+            ]
         if page * _PAGE >= result.total:
             break
         page += 1
@@ -458,4 +695,4 @@ def export_store_products(db: Session, store_name: str, *, keyword: Optional[str
     def rows_for(db2: Session):
         return _iter_store_product_rows(StoreProductService(db2), store_name, keyword, in_list)
 
-    return _stream(validate, rows_for, STORE_PRODUCT_COLUMNS, f"門市商品清單_{store_name}")
+    return _stream(validate, rows_for, [*STORE_PRODUCT_COLUMNS, *STORE_PRODUCT_EXTRA], f"門市商品清單_{store_name}")

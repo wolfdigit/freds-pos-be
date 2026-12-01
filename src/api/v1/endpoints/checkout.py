@@ -127,7 +127,10 @@ def export_checkout_orders(
     maxAmount: Optional[int] = Query(None),
     status_filter: Optional[OrderStatusQuery] = Query(None, alias="status"),
     storeName: Optional[str] = Query(None),
-    detail: bool = Query(False, description="true: one row per order line (訂單明細)"),
+    detail: bool = Query(
+        False,
+        description="Accepted for compatibility. Omitted, false, and true all return one row per order line (filename 銷售訂單).",
+    ),
     db: Session = Depends(get_db),
     _user=Depends(require_business_user),
 ):

@@ -15,10 +15,11 @@ from src.services.csv_exports import (
     DAILY_COLUMNS,
     LOG_COLUMNS,
     ORDER_COLUMNS,
-    ORDER_DETAIL_COLUMNS,
     PAYMENT_COLUMNS,
-    PRODUCT_COLUMNS,
+    PRODUCT_LEAD,
+    PRODUCT_TAIL,
     STORE_PRODUCT_COLUMNS,
+    STORE_PRODUCT_EXTRA,
 )
 from tests.test_auth import (
     ADMIN_EMAIL,
@@ -187,20 +188,36 @@ def test_order_export_filters_detail_and_injection(client, google_jwks):
     assert table[0] == ORDER_COLUMNS
     body = exported.content.decode("utf-8")
     assert order["id"] not in body and customer_id not in body and dangerous not in body
-    assert len(table) == 3  # header + sale + refund; the other store is filtered out
+    assert "ord-" not in body and "prod-" not in body and "cust-" not in body
+    assert len(table) == 4  # header + 2 sale lines + 1 return line; the other store is filtered out
     columns = _index(table[0])
-    by_amount = {row[columns["金額"]]: row for row in table[1:]}
-    sale_row = by_amount["300"]
-    assert sale_row[columns["訂單編號"]] == order["orderNumber"]
+    sale_rows = [row for row in table[1:] if row[columns["訂單編號"]] == order["orderNumber"]]
+    assert len(sale_rows) == 2
+    sale_row = sale_rows[0]
     assert sale_row[columns["門市"]] == "奇可門市"
-    assert sale_row[columns["會員"]] == "'=cmd"
-    assert sale_row[columns["電話"]] == "'+886900111222"
+    assert sale_row[columns["會員姓名"]] == "'=cmd"
+    assert sale_row[columns["會員電話"]] == "'+886900111222"
+    assert sale_row[columns["會員等級"]] == "普通"
     assert sale_row[columns["付款方式"]] == "現金 300"
-    assert sale_row[columns["退貨狀態"]] == "部分已退款"
-    assert sale_row[columns["備註"]] == "'=SUM(A1)"
-    assert re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}", sale_row[columns["時間"]])
-    assert by_amount["-100"][columns["金額"]] == "-100"
-    assert by_amount["-100"][columns["退貨狀態"]] == "正常完成"
+    assert sale_row[columns["現金"]] == "300"
+    assert sale_row[columns["實收總額"]] == "300"
+    assert sale_row[columns["訂單狀態"]] == "部分已退款"
+    assert sale_row[columns["訂單備註"]] == "'=SUM(A1)"
+    assert sale_row[columns["曾更改付款方式"]] == "否"
+    assert sale_row[columns["訂單退貨總件數"]] == "1"
+    assert {row[columns["SKU"]] for row in sale_rows} == {"SKU-EQ", "SKU-OTHER"}
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}", sale_row[columns["建立時間"]])
+    returned = next(row for row in table[1:] if row[columns["是否退貨列"]] == "是")
+    assert returned[columns["實收總額"]] == "-100"
+    assert returned[columns["數量"]] == "-1"
+    assert returned[columns["訂單狀態"]] == "正常完成"
+    assert returned[columns["品名"]] == "'=1+1"
+    assert returned[columns["條碼"]] == "BC-EQ"
+    assert returned[columns["SKU"]] == "SKU-EQ"
+    assert returned[columns["預購取貨"]] == "否"
+    assert returned[columns["品項點數折抵金額"]] == "0"
+    assert returned[columns["原訂單編號"]] == order["orderNumber"]
+    assert returned[columns["退貨回補庫存"]] == "是"
 
     detail = client.get(
         "/api/v1/checkout/orders/export",
@@ -208,18 +225,9 @@ def test_order_export_filters_detail_and_injection(client, google_jwks):
         headers=headers,
     )
     lines = _rows(detail)
-    _filename(detail, "訂單明細")
-    assert lines[0] == ORDER_DETAIL_COLUMNS
-    assert len(lines) == 4  # header + 2 sale lines + 1 return line
-    detail_columns = _index(lines[0])
-    returned = next(row for row in lines[1:] if row[detail_columns["退貨"]] == "是")
-    assert returned[detail_columns["數量"]] == "-1"
-    assert returned[detail_columns["小計"]] == "-100"
-    assert returned[detail_columns["品名"]] == "'=1+1"
-    assert returned[detail_columns["條碼"]] == "BC-EQ"
-    assert returned[detail_columns["SKU"]] == "SKU-EQ"
-    assert returned[detail_columns["預購取貨"]] == "否"
-    assert returned[detail_columns["點數折抵"]] == "0"
+    _filename(detail, "銷售訂單")
+    assert lines[0] == ORDER_COLUMNS
+    assert len(lines) == len(table)
     assert order["id"] not in detail.content.decode("utf-8")
     assert client.get(
         "/api/v1/checkout/orders/export", params={"storeName": "沒有這間"}, headers=headers
@@ -239,16 +247,17 @@ def test_product_export_locations_and_stock_filters(client, google_jwks):
     )
     table = _rows(exported)
     _filename(exported, "商品庫存")
-    assert table[0][: len(PRODUCT_COLUMNS)] == PRODUCT_COLUMNS
-    assert table[0][len(PRODUCT_COLUMNS) : -1] == [row["name"] for row in locations]
-    assert table[0][-1] == "合計"
+    assert table[0][: len(PRODUCT_LEAD)] == PRODUCT_LEAD
+    assert table[0][len(PRODUCT_LEAD) : -len(PRODUCT_TAIL)] == [row["name"] for row in locations]
+    assert table[0][-len(PRODUCT_TAIL) :] == PRODUCT_TAIL
     columns = _index(table[0])
     assert [row[columns["SKU"]] for row in table[1:]] == ["A", "B", "D"]
     row_a = table[1]
     assert row_a[columns["品名"]] == "車"
     assert row_a[columns["廠牌"]] == "牌A"
     assert row_a[columns["門市定價"]] == "100"
-    assert row_a[columns["合計"]] == "5"
+    assert row_a[columns["狀態"]] == "上架"
+    assert row_a[columns["總庫存"]] == "5"
     assert ids["A"] not in exported.content.decode("utf-8")
 
     low = _rows(client.get("/api/v1/products/export", params={"loginStoreQuantityMax": 0}, headers=staff))
@@ -325,7 +334,7 @@ def test_inventory_log_export_filters_type_and_checkout(client, google_jwks):
     assert transfer[columns["數量變化"]] == "2"
     assert transfer[columns["來源地點"]] == "奇可門市"
     assert transfer[columns["目的地點"]] == "後方倉庫"
-    adjustment = next(row for row in table[1:] if row[columns["原因"]] == "'=DROP")
+    adjustment = next(row for row in table[1:] if row[columns["原因/備註"]] == "'=DROP")
     assert adjustment[columns["單據類型"]] == "庫存調整"
     assert adjustment[columns["數量變化"]].startswith("-")
     assert not adjustment[columns["數量變化"]].startswith("'")
@@ -536,13 +545,16 @@ def test_store_product_export_round_trips_through_import(client, google_jwks):
     )
     table = _rows(exported)
     _filename(exported, f"門市商品清單_{POPUP}")
-    assert table[0] == STORE_PRODUCT_COLUMNS
+    assert table[0][: len(STORE_PRODUCT_COLUMNS)] == STORE_PRODUCT_COLUMNS
+    assert table[0][len(STORE_PRODUCT_COLUMNS) :] == STORE_PRODUCT_EXTRA
     assert [row[0] for row in table[1:]] == ["A", "B", "D"]
     columns = _index(table[0])
     assert table[1][columns["商品名稱"]] == "'=GT"
     assert table[1][columns["售價1"]] == "100"
     assert table[1][columns["是否庫存"]] == "1"
     assert table[1][columns["庫存量"]] == "0"
+    assert table[1][columns["門市現有庫存"]] == "4"
+    assert table[1][columns["總庫存"]] == "4"
     outside = _rows(
         client.get(
             f"/api/v1/system/stores/{POPUP}/products/export",

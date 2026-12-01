@@ -65,10 +65,20 @@ class DailySummaryRow:
     cash_in: int
     cash_out: int
     payments: dict
+    shipping: int
+    gross: int
+    net_qty: int
+    average_ticket: Optional[int]
 
 
 def _as_taipei(value: datetime) -> datetime:
     return as_utc(value).astimezone(TAIPEI)
+
+
+def _round_half_away(value: float) -> int:
+    if value >= 0:
+        return int(value + 0.5)
+    return int(value - 0.5)
 
 
 def _taipei_days(start: Optional[datetime], end: Optional[datetime]) -> Optional[List[date]]:
@@ -552,6 +562,7 @@ class CheckoutService:
                     func.count(revenue.c.id),
                     func.coalesce(func.sum(revenue.c.total_amount), 0),
                     func.coalesce(func.sum(revenue.c.discount_amount), 0),
+                    func.coalesce(func.sum(revenue.c.shipping_fee), 0),
                 ).group_by(revenue.c.business_date)
             ).all()
         )
@@ -561,6 +572,15 @@ class CheckoutService:
                     revenue.c.business_date,
                     func.coalesce(
                         func.sum(case((CheckoutOrderItem.quantity > 0, CheckoutOrderItem.quantity), else_=0)),
+                        0,
+                    ),
+                    func.coalesce(
+                        func.sum(
+                            case(
+                                (CheckoutOrderItem.quantity > 0, CheckoutOrderItem.original_price * CheckoutOrderItem.quantity),
+                                else_=0,
+                            )
+                        ),
                         0,
                     ),
                     func.coalesce(
@@ -657,27 +677,35 @@ class CheckoutService:
         store_label = (filters.get("store_name") or "").strip() or "全部門市"
         rows: List[DailySummaryRow] = []
         for day in days:
-            order_count, revenue_amount, discount = totals.get(day, (0, 0, 0))
-            sold, points = item_stats.get(day, (0, 0))
+            order_count, revenue_amount, discount, shipping = totals.get(day, (0, 0, 0, 0))
+            sold, gross, points = item_stats.get(day, (0, 0, 0))
             returned_qty, refund_amount = returns.get(day, (0, 0))
             (return_count,) = return_orders.get(day, (0,))
             cash_in, cash_out, cash_net = cash.get(day, (0, 0, 0))
+            orders_n = _num(order_count)
+            revenue_n = _num(revenue_amount)
+            sold_n = _num(sold)
+            returned_n = _num(returned_qty)
             rows.append(
                 DailySummaryRow(
                     day=day,
                     store_label=store_label,
-                    revenue=_num(revenue_amount),
-                    orders=_num(order_count),
-                    sold_qty=_num(sold),
+                    revenue=revenue_n,
+                    orders=orders_n,
+                    sold_qty=sold_n,
                     discount=_num(discount),
                     points=_num(points),
-                    returned_qty=_num(returned_qty),
+                    returned_qty=returned_n,
                     return_orders=_num(return_count),
                     refund_amount=_num(refund_amount),
                     cash_net=_num(cash_net),
                     cash_in=_num(cash_in),
                     cash_out=_num(cash_out),
                     payments=payments_by_day.get(day, {}),
+                    shipping=_num(shipping),
+                    gross=_num(gross),
+                    net_qty=sold_n - returned_n,
+                    average_ticket=None if orders_n == 0 else _round_half_away(revenue_n / orders_n),
                 )
             )
         return rows

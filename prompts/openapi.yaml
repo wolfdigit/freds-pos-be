@@ -313,7 +313,7 @@ paths:
       description: |
         Same filters as `GET /products` (`page` / `pageSize` ignored), including store list scope and stock filters.
         UTF-8 CSV with BOM. Filename prefix `商品庫存`.
-        Header: SKU, 條碼, 品名, 廠牌, 比例, 門市定價, then one column per inventory location name, then 合計.
+        Header: SKU, 條碼, 品名, 廠牌, 比例, 規格, 材質, 顏色, 門市定價, VIP價, 狀態, 備註, one column per location, 總庫存, then audit times.
         See `prompts/exports/01-api-contract.md`.
       parameters:
         - name: keyword
@@ -609,7 +609,7 @@ paths:
         Same filters as `GET /inventory/logs` (`type` aliases `category`; `page` / `pageSize` are ignored).
         UTF-8 CSV with BOM, `Content-Type: text/csv; charset=utf-8`,
         `Content-Disposition: attachment; filename*=UTF-8''庫存異動紀錄_<YYYYMMDD-HHmm>.csv` (Asia/Taipei).
-        One row per log item. Header: 單據類型, 時間, 單號/訂單編號, 來源地點, 目的地點, SKU, 品名, 數量變化, 原因, 操作人.
+        One row per log item. Header includes 單據類型, 來源類型, 時間, 單號/訂單編號, 門市, 供應商, locations, SKU, 條碼, 廠牌, 品名, before/after quantities, 數量變化, 整單總異動量, 異動摘要, 原因/備註, 操作人.
         單號/訂單編號 is the checkout order number; other documents leave it blank. See `prompts/exports/01-api-contract.md`.
       parameters:
         - name: category
@@ -998,10 +998,10 @@ paths:
       summary: Export sales orders or order lines as CSV
       description: |
         Same filters as `GET /checkout/orders`. `page` / `pageSize` are ignored.
-        `detail=false` (default): one row per order, filename prefix `銷售訂單`.
-        `detail=true`: one row per order line, filename prefix `訂單明細`.
-        UTF-8 CSV with BOM. Columns and labels are in `prompts/exports/01-api-contract.md`.
-        The order number is shown; internal ids are not.
+        One row per order line, with the order fields repeated on every line of that order.
+        `detail` is accepted for compatibility and does not change the file. Filename prefix `銷售訂單`.
+        UTF-8 CSV with BOM. Columns are in `prompts/exports/01-api-contract.md`.
+        The order number is shown; internal ids are not. `originalOrderId` is exported as that order's `orderNumber`.
       parameters:
         - name: detail
           in: query
@@ -1301,7 +1301,7 @@ paths:
       description: |
         Same filters as `GET /customers` (`page` / `pageSize` ignored). UTF-8 CSV with BOM.
         Filename prefix `會員清單`.
-        Header: 姓名, 電話, 信箱, 會員等級, 累積消費, 備註, 建檔時間, 建檔人員, 更新時間, 更新人員.
+        Header: 姓名, 電話, 信箱, 會員等級, 累積消費, 備註, 建檔時間, 建檔人員, 更新時間, 更新人員, 訂單數, 退貨單數, 最近消費時間, 最後消費門市.
         Members have no points balance, so there is no 點數 column. 累積消費 is `totalSpent`.
       parameters:
         - name: keyword
@@ -1600,7 +1600,8 @@ paths:
       description: |
         Same filters as `GET /system/stores/{storeName}/products`. UTF-8 CSV with BOM.
         Filename prefix `門市商品清單_{storeName}`.
-        Header: 商品編號, 商品名稱, 售價1, 條碼, 品牌, 是否庫存, 庫存量.
+        The first seven headers are the import columns: 商品編號, 商品名稱, 售價1, 條碼, 品牌, 是否庫存, 庫存量.
+        Extra columns after those (比例, 規格, 材質, 顏色, VIP價, 門市現有庫存, 總庫存, 狀態, 備註, 建檔時間, 更新時間) are ignored by import.
         庫存量 is 0 because import adds quantity; re-importing the file does not change stock.
         Pass `inList=true` to export only products already on the list.
         See `prompts/exports/01-api-contract.md`.
