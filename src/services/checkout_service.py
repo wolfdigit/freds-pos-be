@@ -5,16 +5,16 @@ import json
 import re
 import uuid
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import List, Optional, Sequence
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, case, exists, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 from sqlalchemy.sql.elements import ColumnElement
 
 from src.core.exceptions import BusinessException
-from src.core.timeutil import TAIPEI, taipei_day_range, utc_bound, utc_now
+from src.core.timeutil import TAIPEI, as_utc, taipei_day_range, utc_bound, utc_now
 from src.models.checkout import (
     CheckoutOrder,
     CheckoutOrderItem,
@@ -44,6 +44,70 @@ from src.services.customer_service import canonicalize_phone
 from src.services.inventory_service import apply_checkout_stock, lock_checkout_store
 from src.services.product_service import normalize_sku
 
+_DAILY_SPAN_CAP = 366
+
+
+@dataclass
+class DailySummaryRow:
+    """One calendar day of the reports-page summary. Payment amounts are keyed by tender type."""
+
+    day: date
+    store_label: str
+    revenue: int
+    orders: int
+    sold_qty: int
+    discount: int
+    points: int
+    returned_qty: int
+    return_orders: int
+    refund_amount: int
+    cash_net: int
+    cash_in: int
+    cash_out: int
+    payments: dict
+    shipping: int
+    gross: int
+    net_qty: int
+    average_ticket: Optional[int]
+
+
+def _as_taipei(value: datetime) -> datetime:
+    return as_utc(value).astimezone(TAIPEI)
+
+
+def _round_half_away(value: float) -> int:
+    if value >= 0:
+        return int(value + 0.5)
+    return int(value - 0.5)
+
+
+def _taipei_days(start: Optional[datetime], end: Optional[datetime]) -> Optional[List[date]]:
+    """Inclusive Taipei dates for a half-open createdAt range, or None when the range is open or huge.
+
+    `end` at Taipei midnight is exclusive, matching GET /checkout/orders. A span longer than
+    a year keeps only days that actually have orders (the caller treats None that way).
+    """
+    if start is None or end is None:
+        return None
+    first = _as_taipei(start).date()
+    end_local = _as_taipei(end)
+    midnight = (
+        end_local.hour == 0
+        and end_local.minute == 0
+        and end_local.second == 0
+        and end_local.microsecond == 0
+    )
+    last_exclusive = end_local.date() if midnight else end_local.date() + timedelta(days=1)
+    if last_exclusive <= first:
+        return []
+    if (last_exclusive - first).days > _DAILY_SPAN_CAP:
+        return None
+    days: List[date] = []
+    cursor = first
+    while cursor < last_exclusive:
+        days.append(cursor)
+        cursor += timedelta(days=1)
+    return days
 # 指向 product.id 的外鍵。結帳寫入時撞到它，代表商品在檢查之後已不存在。
 PRODUCT_FKS = (
     "product_inventory_product_id_fkey",
@@ -311,7 +375,7 @@ class CheckoutService:
     def get_by_id(self, order_id: str) -> CheckoutOrderSchema:
         return _to_order_schema(self._get_by_id_or_raise(order_id))
 
-    def search(
+    def _filtered_orders(
         self,
         *,
         customer_id: Optional[str],
@@ -324,11 +388,10 @@ class CheckoutService:
         min_amount: Optional[int],
         max_amount: Optional[int],
         status: Optional[str],
-        page: int,
-        page_size: int,
         store_name: Optional[str] = None,
         business_date: Optional[date] = None,
-    ) -> CheckoutOrderSearchResponse:
+    ):
+        """Same WHERE as GET /checkout/orders, without sort or pagination."""
         stmt = select(CheckoutOrder)
         store = (store_name or "").strip()
         if store:
@@ -405,7 +468,40 @@ class CheckoutService:
                 )
             )
             stmt = stmt.where(CheckoutOrder.items.any(or_(*item_clauses)))
+        return stmt
 
+    def search(
+        self,
+        *,
+        customer_id: Optional[str],
+        order_number: Optional[str],
+        product_id: Optional[str],
+        keyword: Optional[str],
+        product_keyword: Optional[str],
+        start_date: Optional[datetime],
+        end_date: Optional[datetime],
+        min_amount: Optional[int],
+        max_amount: Optional[int],
+        status: Optional[str],
+        page: int,
+        page_size: int,
+        store_name: Optional[str] = None,
+        business_date: Optional[date] = None,
+    ) -> CheckoutOrderSearchResponse:
+        stmt = self._filtered_orders(
+            customer_id=customer_id,
+            order_number=order_number,
+            product_id=product_id,
+            keyword=keyword,
+            product_keyword=product_keyword,
+            start_date=start_date,
+            end_date=end_date,
+            min_amount=min_amount,
+            max_amount=max_amount,
+            status=status,
+            store_name=store_name,
+            business_date=business_date,
+        )
         total = self.db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
         rows = self.db.scalars(
             stmt.options(*_order_options())
@@ -419,6 +515,200 @@ class CheckoutService:
             pageSize=page_size,
             total=total,
         )
+
+    def daily_summary_rows(self, *, payment_method: Optional[str] = None, **filters) -> List["DailySummaryRow"]:
+        """One row per Asia/Taipei business date, using the same order filters as the list.
+
+        `payment_method` matches the reports page: revenue, order count, sold quantity,
+        discounts and payment-method totals use only orders that include that tender.
+        Returns and cash stay on every order that matches the other filters.
+        """
+        base = self._filtered_orders(**filters).subquery()
+        pay = (payment_method or "").strip()
+        if pay and pay != "all":
+            revenue = (
+                select(*base.c)
+                .where(
+                    exists(
+                        select(CheckoutPayment.id).where(
+                            CheckoutPayment.order_id == base.c.id,
+                            CheckoutPayment.type == pay,
+                        )
+                    )
+                )
+                .subquery()
+            )
+        else:
+            revenue = base
+            pay = ""
+
+        def _as_date(value) -> date:
+            if isinstance(value, datetime):
+                return value.date()
+            if isinstance(value, date):
+                return value
+            return date.fromisoformat(str(value)[:10])
+
+        def _num(value) -> int:
+            return int(value or 0)
+
+        def _by_day(rows) -> dict:
+            return {_as_date(row[0]): row[1:] for row in rows}
+
+        totals = _by_day(
+            self.db.execute(
+                select(
+                    revenue.c.business_date,
+                    func.count(revenue.c.id),
+                    func.coalesce(func.sum(revenue.c.total_amount), 0),
+                    func.coalesce(func.sum(revenue.c.discount_amount), 0),
+                    func.coalesce(func.sum(revenue.c.shipping_fee), 0),
+                ).group_by(revenue.c.business_date)
+            ).all()
+        )
+        item_stats = _by_day(
+            self.db.execute(
+                select(
+                    revenue.c.business_date,
+                    func.coalesce(
+                        func.sum(case((CheckoutOrderItem.quantity > 0, CheckoutOrderItem.quantity), else_=0)),
+                        0,
+                    ),
+                    func.coalesce(
+                        func.sum(
+                            case(
+                                (CheckoutOrderItem.quantity > 0, CheckoutOrderItem.original_price * CheckoutOrderItem.quantity),
+                                else_=0,
+                            )
+                        ),
+                        0,
+                    ),
+                    func.coalesce(
+                        func.sum(
+                            case(
+                                (
+                                    CheckoutOrderItem.points_discount_applied.is_(True),
+                                    (CheckoutOrderItem.original_price - CheckoutOrderItem.unit_price)
+                                    * CheckoutOrderItem.quantity,
+                                ),
+                                else_=0,
+                            )
+                        ),
+                        0,
+                    ),
+                )
+                .select_from(revenue)
+                .join(CheckoutOrderItem, CheckoutOrderItem.order_id == revenue.c.id)
+                .group_by(revenue.c.business_date)
+            ).all()
+        )
+        returns = _by_day(
+            self.db.execute(
+                select(
+                    base.c.business_date,
+                    func.coalesce(
+                        func.sum(case((CheckoutOrderItem.quantity < 0, func.abs(CheckoutOrderItem.quantity)), else_=0)),
+                        0,
+                    ),
+                    func.coalesce(
+                        func.sum(
+                            case((CheckoutOrderItem.quantity < 0, func.abs(CheckoutOrderItem.subtotal)), else_=0)
+                        ),
+                        0,
+                    ),
+                )
+                .select_from(base)
+                .join(CheckoutOrderItem, CheckoutOrderItem.order_id == base.c.id)
+                .group_by(base.c.business_date)
+            ).all()
+        )
+        return_orders = _by_day(
+            self.db.execute(
+                select(base.c.business_date, func.count(func.distinct(base.c.id)))
+                .select_from(base)
+                .join(
+                    CheckoutOrderItem,
+                    and_(CheckoutOrderItem.order_id == base.c.id, CheckoutOrderItem.quantity < 0),
+                )
+                .group_by(base.c.business_date)
+            ).all()
+        )
+        cash = _by_day(
+            self.db.execute(
+                select(
+                    base.c.business_date,
+                    func.coalesce(func.sum(case((CheckoutPayment.amount > 0, CheckoutPayment.amount), else_=0)), 0),
+                    func.coalesce(
+                        func.sum(case((CheckoutPayment.amount < 0, func.abs(CheckoutPayment.amount)), else_=0)),
+                        0,
+                    ),
+                    func.coalesce(func.sum(CheckoutPayment.amount), 0),
+                )
+                .select_from(base)
+                .join(
+                    CheckoutPayment,
+                    and_(CheckoutPayment.order_id == base.c.id, CheckoutPayment.type == "cash"),
+                )
+                .group_by(base.c.business_date)
+            ).all()
+        )
+        pay_stmt = (
+            select(revenue.c.business_date, CheckoutPayment.type, func.coalesce(func.sum(CheckoutPayment.amount), 0))
+            .select_from(revenue)
+            .join(CheckoutPayment, CheckoutPayment.order_id == revenue.c.id)
+        )
+        if pay:
+            pay_stmt = pay_stmt.where(CheckoutPayment.type == pay)
+        payment_rows = self.db.execute(pay_stmt.group_by(revenue.c.business_date, CheckoutPayment.type)).all()
+        payments_by_day: dict[date, dict[str, int]] = {}
+        for day_value, payment_type, amount in payment_rows:
+            payments_by_day.setdefault(_as_date(day_value), {})[str(payment_type)] = _num(amount)
+
+        span = _taipei_days(filters.get("start_date"), filters.get("end_date"))
+        business_day = filters.get("business_date")
+        if business_day is not None:
+            span = [business_day] if span is None else [day for day in span if day == business_day]
+        if span is None:
+            present = set(totals) | set(item_stats) | set(returns) | set(return_orders) | set(cash) | set(payments_by_day)
+            days = sorted(present)
+        else:
+            days = span
+
+        store_label = (filters.get("store_name") or "").strip() or "全部門市"
+        rows: List[DailySummaryRow] = []
+        for day in days:
+            order_count, revenue_amount, discount, shipping = totals.get(day, (0, 0, 0, 0))
+            sold, gross, points = item_stats.get(day, (0, 0, 0))
+            returned_qty, refund_amount = returns.get(day, (0, 0))
+            (return_count,) = return_orders.get(day, (0,))
+            cash_in, cash_out, cash_net = cash.get(day, (0, 0, 0))
+            orders_n = _num(order_count)
+            revenue_n = _num(revenue_amount)
+            sold_n = _num(sold)
+            returned_n = _num(returned_qty)
+            rows.append(
+                DailySummaryRow(
+                    day=day,
+                    store_label=store_label,
+                    revenue=revenue_n,
+                    orders=orders_n,
+                    sold_qty=sold_n,
+                    discount=_num(discount),
+                    points=_num(points),
+                    returned_qty=returned_n,
+                    return_orders=_num(return_count),
+                    refund_amount=_num(refund_amount),
+                    cash_net=_num(cash_net),
+                    cash_in=_num(cash_in),
+                    cash_out=_num(cash_out),
+                    payments=payments_by_day.get(day, {}),
+                    shipping=_num(shipping),
+                    gross=_num(gross),
+                    net_qty=sold_n - returned_n,
+                    average_ticket=None if orders_n == 0 else _round_half_away(revenue_n / orders_n),
+                )
+            )
+        return rows
 
     def update_payments(
         self,

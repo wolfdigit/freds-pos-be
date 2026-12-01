@@ -180,6 +180,8 @@ The `201` body is the calculated `order` only. There is no invoice and no receip
 
 Response `200`: `{ items, page, pageSize, total }`. Sort `createdAt DESC`, tie-break `id DESC`. Filters in SQL. Details in [`03-search-rules.md`](./03-search-rules.md).
 
+`GET /checkout/orders/export` downloads that list as CSV, one row per order line (`detail` does not change the file). `GET /checkout/reports/daily/export` downloads the daily summary the reports page computes from this list. See [`../exports/01-api-contract.md`](../exports/01-api-contract.md).
+
 The frontend method still accepts a bare string in the mock. HTTP accepts query params only.
 
 ## `GET /checkout/orders/{orderId}`

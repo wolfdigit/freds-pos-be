@@ -133,6 +133,8 @@ if settings.BACKEND_CORS_ORIGINS:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        # 前端跨網域下載 CSV 時要讀 Content-Disposition 取檔名。
+        expose_headers=["Content-Disposition"],
         allow_private_network=True,
     )
 

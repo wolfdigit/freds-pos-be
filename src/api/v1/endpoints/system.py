@@ -20,6 +20,7 @@ from src.schemas.store_product import (
     StoreProductPage,
 )
 from src.schemas.store_product_import import StoreProductImportRequest, StoreProductImportResult
+from src.services.csv_exports import export_store_products
 from src.services.store_product_import_service import StoreProductImportService
 from src.services.store_product_service import StoreProductService
 from src.services.system_service import SystemService
@@ -81,6 +82,21 @@ def list_store_products(
     return StoreProductService(db).page(
         storeName, keyword=keyword, in_list=inList, page=page, page_size=pageSize
     )
+
+
+@router.get(
+    "/stores/{storeName}/products/export",
+    summary="Export a store product list as CSV",
+)
+def export_store_product_list(
+    storeName: str = Path(...),
+    keyword: Optional[str] = Query(None, description="SKU / barcode / name / brand"),
+    inList: Optional[bool] = Query(None, description="true: only listed; false: only unlisted; omit: all"),
+    db: Session = Depends(get_db),
+    _user=Depends(require_business_user),
+):
+    """Same filters as the list. Columns match the import (庫存量 is 0 so re-import does not add stock)."""
+    return export_store_products(db, storeName, keyword=keyword, in_list=inList)
 
 
 @router.post(
