@@ -214,6 +214,27 @@ alembic upgrade head --sql
 alembic downgrade -1
 ```
 
+## 清空資料（`scripts/clear_db.py`）
+
+這個指令會清空資料庫裡的營運資料，**只保留** `oauth_account`（Google 登入白名單／帳號）與 `alembic_version`（migration 版本）。門市（`store_branch`）、庫存據點（`inventory_location`）以及訂單、付款、會員、商品、庫存異動、登入 session 都會刪掉。清空後需要重新建立門市與據點，才能繼續結帳。
+
+預設是試跑，不會刪除任何資料。真正刪除時必須加上 `--execute`，並手動輸入畫面顯示的「host/資料庫名稱」確認。沒有略過確認的開關；無法輸入確認字串時會安全中止。畫面與紀錄不會顯示資料庫密碼。
+
+連線字串可用 `--url`、環境變數 `SQLALCHEMY_DATABASE_URI` 或 `DATABASE_URL`（支援 `postgres://` 與 `postgresql://`）。都沒設定時才會讀專案根目錄的 `.env`。請在專案根目錄、已啟用虛擬環境後執行：
+
+```bash
+# 試跑：列出會保留／清空的資料表與列數，不會刪除
+python scripts/clear_db.py
+
+# 真正刪除：必須輸入畫面上的「host/資料庫名稱」確認
+python scripts/clear_db.py --execute
+
+# 指定連線字串
+python scripts/clear_db.py --url postgresql://USER@127.0.0.1:5432/freds_pos
+```
+
+請只對可丟棄的資料庫執行 `--execute`，不要對正式環境誤跑。
+
 ## 測試
 
 預設使用一個暫存的 SQLite 檔，不需要另外準備資料庫。沒有設定 `TEST_DATABASE_URI` 時就是這個預設，既有的 CI 不用改：
