@@ -80,27 +80,27 @@ def test_points_line_stores_only_the_flag_and_splits_discount_from_points(client
     assert fetched.json()["discountAmount"] == 50
 
 
-def test_whole_difference_counts_as_points_on_a_manually_priced_points_line(client, google_jwks):
+def test_splits_points_discount_and_manual_adjustment_on_points_line(client, google_jwks):
     headers = _ready(client, google_jwks)
     customer_id = _member(client, headers)
-    cheap = _product(client, headers, "SKU-PTS-CHEAP", 80)
-    car = _product(client, headers, "SKU-PTS-MAN", 500)
+    cheap = _product(client, headers, "SKU-PTS-CHEAP", 300)
+    car = _product(client, headers, "SKU-PTS-MAN", 400)
 
     response = _checkout(client, headers, {
         "customerId": customer_id,
         "items": [
-            # 80 元商品折到 0：點數折抵記實際差額 80，不是 360。
+            # 300 元商品折到 0：點數折抵記 300（扣到 0 為止），沒有手動改價 +60。
             {"productId": cheap, "quantity": 1, "unitPrice": 0, "pointsDiscountApplied": True},
-            # 先手動改成 450 再勾點數 → 90：整個差額 410 都算點數。
-            {"productId": car, "quantity": 1, "unitPrice": 90, "isManualPrice": True, "pointsDiscountApplied": True},
+            # 400 元商品點數折抵成 40，再手動改成 0：點數折抵 360、手動改價折讓 40。
+            {"productId": car, "quantity": 1, "unitPrice": 0, "isManualPrice": True, "pointsDiscountApplied": True},
         ],
-        "payments": _cash(90),
+        "payments": _cash(0),
     })
     assert response.status_code == 201, response.text
     order = response.json()["order"]
-    assert order["pointsDiscountAmount"] == 80 + 410
-    assert order["discountAmount"] == 0
-    assert order["totalAmount"] == 90
+    assert order["pointsDiscountAmount"] == 300 + 360
+    assert order["discountAmount"] == 40
+    assert order["totalAmount"] == 0
 
 
 def test_points_validations(client, google_jwks):
