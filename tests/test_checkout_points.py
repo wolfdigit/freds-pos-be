@@ -80,27 +80,27 @@ def test_points_line_stores_only_the_flag_and_splits_discount_from_points(client
     assert fetched.json()["discountAmount"] == 50
 
 
-def test_whole_difference_counts_as_points_on_a_manually_priced_points_line(client, google_jwks):
+def test_splits_points_discount_and_manual_adjustment_on_points_line(client, google_jwks):
     headers = _ready(client, google_jwks)
     customer_id = _member(client, headers)
-    cheap = _product(client, headers, "SKU-PTS-CHEAP", 80)
-    car = _product(client, headers, "SKU-PTS-MAN", 500)
+    cheap = _product(client, headers, "SKU-PTS-CHEAP", 300)
+    car = _product(client, headers, "SKU-PTS-MAN", 400)
 
     response = _checkout(client, headers, {
         "customerId": customer_id,
         "items": [
-            # 80 元商品折到 0：點數折抵記實際差額 80，不是 360。
+            # 300 元商品折到 0：點數折抵記 300（扣到 0 為止），沒有手動改價 +60。
             {"productId": cheap, "quantity": 1, "unitPrice": 0, "pointsDiscountApplied": True},
-            # 先手動改成 450 再勾點數 → 90：整個差額 410 都算點數。
-            {"productId": car, "quantity": 1, "unitPrice": 90, "isManualPrice": True, "pointsDiscountApplied": True},
+            # 400 元商品點數折抵成 40，再手動改成 0：點數折抵 360、手動改價折讓 40。
+            {"productId": car, "quantity": 1, "unitPrice": 0, "isManualPrice": True, "pointsDiscountApplied": True},
         ],
-        "payments": _cash(90),
+        "payments": _cash(0),
     })
     assert response.status_code == 201, response.text
     order = response.json()["order"]
-    assert order["pointsDiscountAmount"] == 80 + 410
-    assert order["discountAmount"] == 0
-    assert order["totalAmount"] == 90
+    assert order["pointsDiscountAmount"] == 300 + 360
+    assert order["discountAmount"] == 40
+    assert order["totalAmount"] == 0
 
 
 def test_points_validations(client, google_jwks):
@@ -109,10 +109,8 @@ def test_points_validations(client, google_jwks):
     car = _product(client, headers, "SKU-PTS-V", 500)
 
     cases = [
-        ({"items": [{"productId": car, "quantity": 1, "unitPrice": 140, "pointsDiscountApplied": True}]}, "散客不能使用點數折抵"),
         ({"customerId": customer_id, "items": [{"productId": car, "quantity": 1, "pointsDiscountApplied": True}]}, "點數折抵必須提供單價"),
         ({"customerId": customer_id, "items": [{"productId": car, "quantity": 1, "unitPrice": -1, "pointsDiscountApplied": True}]}, "點數折抵後單價不能為負數"),
-        ({"customerId": customer_id, "items": [{"productId": car, "quantity": 2, "unitPrice": 140, "pointsDiscountApplied": True}]}, "點數折抵的品項數量必須為 1"),
         (
             {
                 "customerId": customer_id,
@@ -128,6 +126,48 @@ def test_points_validations(client, google_jwks):
         response = _checkout(client, headers, {**body, "payments": _cash(1000)})
         assert response.status_code == 422, (message, response.text)
         assert message in response.text, response.text
+
+
+def test_guest_can_redeem_points_on_multiple_units(client, google_jwks):
+    headers = _ready(client, google_jwks)
+    car = _product(client, headers, "SKU-PTS-GUEST", 500)
+
+    response = _checkout(client, headers, {
+        "items": [{"productId": car, "quantity": 2, "unitPrice": 140, "pointsDiscountApplied": True}],
+        "payments": _cash(280),
+    })
+    assert response.status_code == 201, response.text
+    order = response.json()["order"]
+    assert order.get("customerId") is None
+    assert order["pointsDiscountAmount"] == 720
+    assert order["totalAmount"] == 280
+
+
+def test_return_without_original_order(client, google_jwks):
+    headers = _ready(client, google_jwks)
+    car = _product(client, headers, "SKU-RET-NOORIG", 500)
+
+    response = _checkout(client, headers, {
+        "items": [
+            {"productId": car, "quantity": -1, "restock": False, "returnReason": "舊單退貨"},
+            {"productId": car, "quantity": -1, "unitPrice": 450, "isManualPrice": True, "priceDiffReason": "舊單成交價"},
+        ],
+        "payments": _cash(-950),
+    })
+    assert response.status_code == 201, response.text
+    order = response.json()["order"]
+    first, second = order["items"]
+    assert first["unitPrice"] == 500 and first["isManualPrice"] is False
+    assert first.get("originalOrderId") is None
+    assert second["unitPrice"] == 450 and second["isManualPrice"] is True
+    assert second["priceDiffReason"] == "舊單成交價"
+    assert order["totalAmount"] == -950
+
+    bad = _checkout(client, headers, {
+        "items": [{"productId": car, "quantity": -1, "unitPrice": 140, "pointsDiscountApplied": True}],
+        "payments": _cash(-140),
+    })
+    assert bad.status_code == 422, bad.text
 
 
 def test_return_of_a_points_line_keeps_the_flag_and_reverses_points(client, google_jwks):

@@ -187,9 +187,22 @@ def _price_difference(item) -> int:
     return (item.original_price - item.unit_price) * item.quantity
 
 
+POINTS_DISCOUNT_AMOUNT = 360
+
+
+def _points_discount_for_line(original_price: int, quantity: int) -> int:
+    """點數折抵最多扣到 0：min(原價, 360) × 數量。退貨列數量為負。"""
+    expected_after_points = max(0, original_price - POINTS_DISCOUNT_AMOUNT)
+    return (original_price - expected_after_points) * quantity
+
+
 def _points_discount_amount(items) -> int:
-    """點數折抵 = 有點數旗標的列，原價與成交價的整個差額（手動改過價也全算點數）。"""
-    return sum(_price_difference(item) for item in items if item.points_discount_applied)
+    """點數折抵 = 有點數旗標的列 Σ min(原價, 360) × 數量。"""
+    return sum(
+        _points_discount_for_line(item.original_price, item.quantity)
+        for item in items
+        if item.points_discount_applied
+    )
 
 
 def _to_item_schema(item: CheckoutOrderItem) -> CheckoutOrderItemSchema:
@@ -820,7 +833,21 @@ class CheckoutService:
                     f"商品已下架，無法銷售 (ID: {raw.product_id})",
                 )
             original_item = self._lock_original_item(raw, data.customer_id, reserved_return)
-            if raw.quantity < 0:
+            if raw.quantity < 0 and original_item is None:
+                # 未關聯原單的退貨（上線前的舊交易沒有歷史資料）：單價用前端帶的，沒帶就用定價。
+                if raw.points_discount_applied:
+                    _raise(422, BusinessErrorCode.INVALID_PAYMENT, "退貨品項不能使用點數折抵")
+                if raw.preorder_pickup:
+                    _raise(422, BusinessErrorCode.INVALID_PAYMENT, "退貨品項不能標記預購取貨")
+                if raw.unit_price is not None and raw.unit_price < 0:
+                    _raise(422, BusinessErrorCode.INVALID_PAYMENT, "退貨單價不能為負數")
+                original_price = product.list_price
+                unit_price = raw.unit_price if raw.unit_price is not None else product.list_price
+                is_manual = unit_price != original_price
+                reason = raw.price_diff_reason if is_manual else None
+                sku, name, scale, brand = product.sku, product.name, product.scale, product.brand
+                points_applied = False
+            elif raw.quantity < 0:
                 assert original_item is not None
                 if raw.points_discount_applied:
                     _raise(422, BusinessErrorCode.INVALID_PAYMENT, "退貨品項不能使用點數折抵")
@@ -843,16 +870,13 @@ class CheckoutService:
                 original_price = product.list_price
                 points_applied = raw.points_discount_applied
                 if points_applied:
-                    if customer is None:
-                        _raise(422, BusinessErrorCode.INVALID_PAYMENT, "散客不能使用點數折抵")
+                    # 點數折抵不需綁定會員，數量可大於 1（每件都扣過點數）。
                     if raw.product_id in redeemed_products:
                         _raise(422, BusinessErrorCode.INVALID_PAYMENT, "同一商品只能折抵一次")
                     if raw.unit_price is None:
                         _raise(422, BusinessErrorCode.INVALID_PAYMENT, "點數折抵必須提供單價")
                     if raw.unit_price < 0:
                         _raise(422, BusinessErrorCode.INVALID_PAYMENT, "點數折抵後單價不能為負數")
-                    if raw.quantity != 1:
-                        _raise(422, BusinessErrorCode.INVALID_PAYMENT, "點數折抵的品項數量必須為 1")
                     redeemed_products.add(raw.product_id)
                     unit_price = raw.unit_price
                     is_manual = raw.is_manual_price
@@ -936,8 +960,11 @@ class CheckoutService:
     ) -> Optional[CheckoutOrderItem]:
         if raw.quantity >= 0:
             return None
+        if not raw.original_order_id and not raw.original_order_item_id:
+            # 未關聯原單的退貨。
+            return None
         if not raw.original_order_id or not raw.original_order_item_id:
-            _raise(409, BusinessErrorCode.RETURN_QTY_EXCEEDED, "退貨必須指定要退回的原始銷售品項")
+            _raise(409, BusinessErrorCode.RETURN_QTY_EXCEEDED, "退貨必須同時指定原始銷售單與品項")
         original = self.db.scalar(
             select(CheckoutOrderItem)
             .where(CheckoutOrderItem.id == raw.original_order_item_id)
@@ -981,12 +1008,15 @@ class CheckoutService:
         branch_name: str,
     ) -> None:
         items_subtotal = sum(line.subtotal for line in drafts)
-        # 折讓只算手動改價且沒有點數旗標的列；點數列的差額在回應的 pointsDiscountAmount。
-        discount_amount = sum(
-            (line.original_price - line.unit_price) * line.quantity
-            for line in drafts
-            if line.is_manual_price and not line.points_applied
-        )
+        # 折讓：一般手動改價列算 (原價 − 成交單價) × 數量；
+        # 點數折抵列若在扣完點數後另有改價，只算 (expected_after_points − 成交單價) × 數量，不含點數折抵本身。
+        discount_amount = 0
+        for line in drafts:
+            if line.points_applied:
+                expected_after_points = max(0, line.original_price - POINTS_DISCOUNT_AMOUNT)
+                discount_amount += (expected_after_points - line.unit_price) * line.quantity
+            elif line.is_manual_price:
+                discount_amount += (line.original_price - line.unit_price) * line.quantity
         total_amount = items_subtotal + data.shipping_fee
         self._check_payments(data.payments, total_amount)
 
