@@ -322,12 +322,29 @@ def _alembic_versions(engine) -> list[str]:
     return [row[0] for row in rows]
 
 
-def _run(url: str, *extra: str, confirm: str | None = None):
+class _TtyStdin(io.StringIO):
+    def isatty(self) -> bool:
+        return True
+
+
+def _run(url: str, *extra: str, confirm: str | None = None, menu: str | None = None, tty: bool = False, env_file: str | None = None, argv_url: bool = True):
     stdout = io.StringIO()
     stderr = io.StringIO()
-    stdin = io.StringIO("" if confirm is None else confirm + "\n")
+    parts: list[str] = []
+    if menu is not None:
+        parts.append(menu)
+    if confirm is not None:
+        parts.append(confirm)
+    stdin_text = ("\n".join(parts) + "\n") if parts else ""
+    stdin = _TtyStdin(stdin_text) if tty else io.StringIO(stdin_text)
+    argv: list[str] = []
+    if argv_url:
+        argv.extend(["--url", url])
+    if env_file is not None:
+        argv.extend(["--env-file", env_file])
+    argv.extend(extra)
     code = clear_db.main(
-        ["--url", url, *extra],
+        argv,
         stdin=stdin,
         stdout=stdout,
         stderr=stderr,
@@ -599,3 +616,300 @@ def test_postgres_execute_wipes_all_clear_tables_and_preserves_accounts(postgres
     assert counts["store_branch"] == 0
     assert counts["inventory_location"] == 0
     assert counts["auth_session"] == 0
+
+
+def _order_customer(engine, order_id="ord-1"):
+    with engine.connect() as conn:
+        return conn.execute(
+            text("SELECT customer_id FROM checkout_order WHERE id = :id"),
+            {"id": order_id},
+        ).scalar()
+
+
+def test_env_file_overrides_shell_env(tmp_path, monkeypatch):
+    env_file = tmp_path / ".env.local"
+    env_file.write_text("SQLALCHEMY_DATABASE_URI=sqlite:////tmp/from-env-file.db\n")
+    monkeypatch.setenv("SQLALCHEMY_DATABASE_URI", "sqlite:////tmp/from-shell.db")
+    monkeypatch.setenv("DATABASE_URL", "sqlite:////tmp/from-database-url.db")
+    url = clear_db.resolve_database_url(env_file=env_file, environ=os.environ)
+    assert url.endswith("from-env-file.db")
+    assert "from-shell" not in url
+
+
+def test_url_flag_overrides_env_file(tmp_path, monkeypatch):
+    env_file = tmp_path / ".env.prod"
+    env_file.write_text("SQLALCHEMY_DATABASE_URI=sqlite:////tmp/from-env-file.db\n")
+    monkeypatch.setenv("SQLALCHEMY_DATABASE_URI", "sqlite:////tmp/from-shell.db")
+    url = clear_db.resolve_database_url(
+        "sqlite:////tmp/from-cli.db", env_file=env_file, environ=os.environ
+    )
+    assert url.endswith("from-cli.db")
+
+
+def test_missing_env_file_returns_2(tmp_path, monkeypatch):
+    monkeypatch.delenv("SQLALCHEMY_DATABASE_URI", raising=False)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    missing = tmp_path / "no-such.env"
+    stdout, stderr = io.StringIO(), io.StringIO()
+    code = clear_db.main(
+        ["--env-file", str(missing)],
+        stdin=io.StringIO(),
+        stdout=stdout,
+        stderr=stderr,
+    )
+    assert code == 2
+    assert "not found" in stderr.getvalue().lower()
+    assert "no-such.env" in stderr.getvalue()
+
+
+def test_env_file_without_url_returns_2(tmp_path, monkeypatch):
+    monkeypatch.delenv("SQLALCHEMY_DATABASE_URI", raising=False)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    env_file = tmp_path / ".env.empty"
+    env_file.write_text("DEBUG=true\n")
+    stdout, stderr = io.StringIO(), io.StringIO()
+    code = clear_db.main(
+        ["--env-file", str(env_file)],
+        stdin=io.StringIO(),
+        stdout=stdout,
+        stderr=stderr,
+    )
+    assert code == 2
+    assert "SQLALCHEMY_DATABASE_URI" in stderr.getvalue() or "DATABASE_URL" in stderr.getvalue()
+
+
+def test_main_uses_env_file_url(sqlite_db, tmp_path, monkeypatch):
+    engine, url = sqlite_db
+    env_file = tmp_path / ".env.local"
+    env_file.write_text(f"SQLALCHEMY_DATABASE_URI={url}\n")
+    monkeypatch.setenv("SQLALCHEMY_DATABASE_URI", "sqlite:////tmp/should-not-use.db")
+    code, stdout, stderr = _run(url, argv_url=False, env_file=str(env_file))
+    assert code == 0, stderr
+    assert "Dry run only" in stdout
+    assert "checkout_order" in stdout
+
+
+def test_only_unknown_group_returns_2(sqlite_db):
+    engine, url = sqlite_db
+    before = _counts(engine)
+    code, stdout, stderr = _run(url, "--only", "widgets")
+    assert code == 2
+    assert "Unknown group" in stderr
+    assert "orders" in stderr
+    assert _counts(engine) == before
+
+
+def test_only_orders_clears_order_tables_only(sqlite_db):
+    engine, url = sqlite_db
+    before = _counts(engine)
+    target = clear_db.confirmation_target(url)
+    code, stdout, stderr = _run(url, "--only", "orders", "--execute", confirm=target)
+    assert code == 0, stderr
+    assert "Auto-included:" not in stdout
+    counts = _counts(engine)
+    for name in ("checkout_order", "checkout_order_item", "checkout_payment", "checkout_payment_change"):
+        assert counts[name] == 0, name
+        assert name in stdout
+    for name in (
+        "customer",
+        "product",
+        "store_product",
+        "store_branch",
+        "inventory_location",
+        "product_inventory",
+        "inventory_receipt",
+        "inventory_movement",
+        "auth_session",
+        "oauth_account",
+        "alembic_version",
+    ):
+        assert counts[name] == before[name], name
+    assert _oauth_rows(engine)[0][0] == ADMIN_EMAIL
+
+
+def _assert_customers_cleared_orders_kept(engine, stdout: str) -> None:
+    counts = _counts(engine)
+    assert counts["customer"] == 0
+    assert counts["checkout_order"] >= 1
+    assert counts["checkout_order_item"] >= 1
+    assert _order_customer(engine) is None
+    assert "customer" in stdout
+    assert "Method: DELETE" in stdout
+    assert "checkout_order.customer_id" in stdout
+    assert counts["product"] >= 1
+    assert counts["oauth_account"] == 2
+
+
+def test_only_customers_nulls_order_customer_id_sqlite(sqlite_db):
+    engine, url = sqlite_db
+    assert _order_customer(engine) == "cus-1"
+    target = clear_db.confirmation_target(url)
+    code, stdout, stderr = _run(url, "--only", "customers", "--execute", confirm=target)
+    assert code == 0, stderr
+    assert "Auto-included:" not in stdout
+    _assert_customers_cleared_orders_kept(engine, stdout)
+
+
+def test_only_products_auto_includes_orders_and_inventory(sqlite_db):
+    engine, url = sqlite_db
+    before = _counts(engine)
+    target = clear_db.confirmation_target(url)
+    code, stdout, stderr = _run(url, "--only", "products", "--execute", confirm=target)
+    assert code == 0, stderr
+    assert "Auto-included:" in stdout
+    assert "orders" in stdout
+    assert "inventory" in stdout
+    assert "product_inventory" in stdout and "→ product" in stdout
+    assert "checkout_order_item" in stdout and "→ product" in stdout
+    counts = _counts(engine)
+    for name in (
+        "product",
+        "store_product",
+        "checkout_order",
+        "checkout_order_item",
+        "checkout_payment",
+        "checkout_payment_change",
+        "product_inventory",
+        "inventory_receipt",
+        "inventory_movement",
+    ):
+        assert counts[name] == 0, name
+    for name in ("store_branch", "inventory_location", "customer", "auth_session", "oauth_account", "alembic_version"):
+        assert counts[name] == before[name], name
+
+
+def test_only_locations_auto_includes_stores_and_inventory(sqlite_db):
+    engine, url = sqlite_db
+    before = _counts(engine)
+    target = clear_db.confirmation_target(url)
+    code, stdout, stderr = _run(url, "--only", "locations", "--execute", confirm=target)
+    assert code == 0, stderr
+    assert "Auto-included:" in stdout
+    assert "stores" in stdout
+    assert "inventory" in stdout
+    counts = _counts(engine)
+    for name in (
+        "inventory_location",
+        "store_branch",
+        "store_product",
+        "product_inventory",
+        "inventory_receipt",
+        "inventory_movement",
+    ):
+        assert counts[name] == 0, name
+    for name in (
+        "product",
+        "customer",
+        "checkout_order",
+        "checkout_order_item",
+        "auth_session",
+        "oauth_account",
+        "alembic_version",
+    ):
+        assert counts[name] == before[name], name
+
+
+def test_interactive_empty_input_aborts(sqlite_db):
+    engine, url = sqlite_db
+    before = _counts(engine)
+    code, stdout, stderr = _run(url, "--interactive", menu="")
+    assert code == 1
+    assert "Selection aborted" in stderr
+    assert "Choice:" in stdout
+    assert "1) orders" in stdout
+    assert _counts(engine) == before
+
+
+def test_interactive_invalid_input_aborts(sqlite_db):
+    engine, url = sqlite_db
+    before = _counts(engine)
+    code, stdout, stderr = _run(url, "--interactive", menu="99")
+    assert code == 1
+    assert "Invalid menu choice" in stderr
+    assert "Selection aborted" in stderr
+    assert _counts(engine) == before
+
+
+def test_interactive_pick_customers_by_number(sqlite_db):
+    engine, url = sqlite_db
+    index = [name for name, _label, _tables in clear_db.ENTITY_GROUPS].index("customers") + 1
+    target = clear_db.confirmation_target(url)
+    code, stdout, stderr = _run(
+        url, "--interactive", "--execute", menu=str(index), confirm=target
+    )
+    assert code == 0, stderr
+    _assert_customers_cleared_orders_kept(engine, stdout)
+
+
+def test_interactive_pick_all(sqlite_db):
+    engine, url = sqlite_db
+    target = clear_db.confirmation_target(url)
+    code, stdout, stderr = _run(url, "--interactive", "--execute", menu="all", confirm=target)
+    assert code == 0, stderr
+    assert "Selected: all" in stdout
+    _assert_wiped(engine, [ALEMBIC_STAMP])
+
+
+def test_tty_without_only_shows_menu_and_can_abort(sqlite_db):
+    engine, url = sqlite_db
+    before = _counts(engine)
+    code, stdout, stderr = _run(url, menu="", tty=True)
+    assert code == 1
+    assert "1) orders" in stdout
+    assert "Selection aborted" in stderr
+    assert _counts(engine) == before
+
+
+def test_non_tty_without_only_defaults_to_all_dry_run(sqlite_db):
+    engine, url = sqlite_db
+    before = _counts(engine)
+    code, stdout, stderr = _run(url)
+    assert code == 0, stderr
+    assert "Choice:" not in stdout
+    assert "Selected: all" in stdout
+    assert _counts(engine) == before
+
+
+def test_postgres_only_customers_nulls_order_customer_id(postgres_db):
+    engine, url = postgres_db
+    assert _order_customer(engine) == "cus-1"
+    before_orders = _counts(engine)["checkout_order"]
+    target = clear_db.confirmation_target(url)
+    code, stdout, stderr = _run(url, "--only", "customers", "--execute", confirm=target)
+    assert code == 0, stderr
+    _assert_customers_cleared_orders_kept(engine, stdout)
+    assert _counts(engine)["checkout_order"] == before_orders
+
+
+def test_postgres_only_products_auto_includes_and_preserves_stores(postgres_db):
+    engine, url = postgres_db
+    before = _counts(engine)
+    target = clear_db.confirmation_target(url)
+    code, stdout, stderr = _run(url, "--only", "products", "--execute", confirm=target)
+    assert code == 0, stderr
+    assert "Auto-included:" in stdout
+    assert "orders" in stdout and "inventory" in stdout
+    counts = _counts(engine)
+    assert counts["product"] == 0
+    assert counts["checkout_order"] == 0
+    assert counts["product_inventory"] == 0
+    assert counts["store_branch"] == before["store_branch"]
+    assert counts["inventory_location"] == before["inventory_location"]
+    assert counts["customer"] == before["customer"]
+    assert counts["oauth_account"] == before["oauth_account"]
+
+
+def test_postgres_only_locations_auto_includes_stores_and_inventory(postgres_db):
+    engine, url = postgres_db
+    before = _counts(engine)
+    target = clear_db.confirmation_target(url)
+    code, stdout, stderr = _run(url, "--only", "locations", "--execute", confirm=target)
+    assert code == 0, stderr
+    assert "stores" in stdout and "inventory" in stdout
+    counts = _counts(engine)
+    assert counts["inventory_location"] == 0
+    assert counts["store_branch"] == 0
+    assert counts["store_product"] == 0
+    assert counts["product"] == before["product"]
+    assert counts["checkout_order"] == before["checkout_order"]
+    assert counts["oauth_account"] == before["oauth_account"]

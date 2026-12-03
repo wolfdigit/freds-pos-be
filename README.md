@@ -216,21 +216,40 @@ alembic downgrade -1
 
 ## 清空資料（`scripts/clear_db.py`）
 
-這個指令會清空資料庫裡的營運資料，**只保留** `oauth_account`（Google 登入白名單／帳號）與 `alembic_version`（migration 版本）。門市（`store_branch`）、庫存據點（`inventory_location`）以及訂單、付款、會員、商品、庫存異動、登入 session 都會刪掉。清空後需要重新建立門市與據點，才能繼續結帳。
+這個指令會清空資料庫裡的營運資料，**永遠保留** `oauth_account`（Google 登入白名單／帳號）與 `alembic_version`（migration 版本）。可以用 `--only` 或互動選單只清一部分；沒指定範圍時，在終端機會出現選單，非 TTY（例如管線）則預設清全部，避免卡住。清空門市或據點後，需要重新建立才能繼續結帳。
 
 預設是試跑，不會刪除任何資料。真正刪除時必須加上 `--execute`，並手動輸入畫面顯示的「host/資料庫名稱」確認。沒有略過確認的開關；無法輸入確認字串時會安全中止。畫面與紀錄不會顯示資料庫密碼。
 
-連線字串可用 `--url`、環境變數 `SQLALCHEMY_DATABASE_URI` 或 `DATABASE_URL`（支援 `postgres://` 與 `postgresql://`）。都沒設定時才會讀專案根目錄的 `.env`。請在專案根目錄、已啟用虛擬環境後執行：
+可選範圍：
+
+- `orders`：訂單與付款（`checkout_order`、`checkout_order_item`、`checkout_payment`、`checkout_payment_change`）
+- `customers`：會員（`customer`）
+- `products`：商品與門市商品清單（`product`、`store_product`）
+- `inventory`：庫存數量與異動紀錄（`product_inventory`、`inventory_receipt`、`inventory_movement`）
+- `stores`：門市與門市商品清單（`store_branch`、`store_product`）
+- `locations`：庫存據點（`inventory_location`）
+- `sessions`：登入 session（`auth_session`）
+- `all`：以上全部，以及資料庫裡其他未保留、未分組的資料表
+
+若選到的資料表被其他未選資料表以非 `SET NULL` 的外鍵參照，會自動一併清空那些相依資料，並在計畫中說明原因。例如選 `products` 會帶入 `orders` 與 `inventory`；選 `locations` 會帶入 `stores` 與 `inventory`。只清 `customers`、保留訂單時，因為 `checkout_order.customer_id` 是 `ON DELETE SET NULL`，會改用 `DELETE`（PostgreSQL 不能只 `TRUNCATE customer`），訂單會留下且 `customer_id` 會被設成空值。
+
+連線字串優先順序：`--url` ＞ `--env-file PATH`（明確指定時會覆寫環境變數，檔案不存在則結束）＞ 環境變數 `SQLALCHEMY_DATABASE_URI` 或 `DATABASE_URL` ＞ 專案根目錄的 `.env`。支援 `postgres://` 與 `postgresql://`。請在專案根目錄、已啟用虛擬環境後執行：
 
 ```bash
-# 試跑：列出會保留／清空的資料表與列數，不會刪除
+# 試跑：終端機會出現選單；非 TTY 則預設列出全部會清空的資料表
 python scripts/clear_db.py
 
-# 真正刪除：必須輸入畫面上的「host/資料庫名稱」確認
-python scripts/clear_db.py --execute
+# 只清訂單（試跑）
+python scripts/clear_db.py --only orders
 
-# 指定連線字串
-python scripts/clear_db.py --url postgresql://USER@127.0.0.1:5432/freds_pos
+# 只清會員：訂單會留下，customer_id 會被設成空值
+python scripts/clear_db.py --only customers --execute
+
+# 從指定的 env 檔讀連線字串，並用互動選單選擇範圍
+python scripts/clear_db.py --env-file .env.local --interactive
+
+# 指定連線字串並清空全部（除了帳號與 migration 版本）
+python scripts/clear_db.py --url postgresql://USER@127.0.0.1:5432/freds_pos --all --execute
 ```
 
 請只對可丟棄的資料庫執行 `--execute`，不要對正式環境誤跑。
