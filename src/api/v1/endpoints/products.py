@@ -1,9 +1,11 @@
-from typing import Optional
+from typing import List, Optional
 
 from fastapi import APIRouter, Depends, Path, Query, status
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from src.api.deps import get_db, require_business_user
+from src.models.product import Product as ProductModel
 from src.schemas.product import CreateProductRequest, Product, ProductPage, UpdateProductRequest
 from src.services.csv_exports import export_products
 from src.services.product_service import ProductService, StockFilters
@@ -157,6 +159,25 @@ def create_product(
     user=Depends(require_business_user),
 ) -> Product:
     return ProductService(db).create(body, actor_name=user.name, store_name=user.store_name)
+
+
+@router.get(
+    "/brands",
+    response_model=List[str],
+    summary="List distinct brands of existing products",
+)
+def list_brands(
+    db: Session = Depends(get_db),
+    user=Depends(require_business_user),
+) -> List[str]:
+    """系統裡已有商品的廠牌（去重、依字母排序），給新增商品的廠牌下拉選單用。"""
+    rows = db.scalars(
+        select(ProductModel.brand)
+        .where(ProductModel.status != "deleted", ProductModel.deleted.is_(False))
+        .distinct()
+    ).all()
+    brands = {(b or "").strip() for b in rows}
+    return sorted((b for b in brands if b), key=str.casefold)
 
 
 @router.get(
