@@ -1,39 +1,44 @@
 #!/usr/bin/env python3
 """把舊系統（Google Sheets）匯出的 Excel 匯入 Fred's POS 資料庫，正式切換時使用。
 
-預設是試跑（dry-run）：讀 Excel、比對資料庫、印出每種資料會新增／更新／不變／拒絕幾筆，
-並把逐列結果寫成 CSV 報告，不會寫入任何資料。
+預設是試跑（dry-run）：讀 Excel、比對資料庫、印出匯總報告（每種資料新增／更新／不變／拒絕幾筆、
+拒絕原因與提醒、逐列列出失敗的列），並把逐列結果寫成 CSV 報告，不會寫入任何資料。
 加上 --execute 才會寫入，而且必須手動輸入畫面顯示的「host/資料庫名稱」確認。
-全部寫入在同一個交易裡，任何錯誤都整批復原。沒有略過確認的開關。
+全部寫入在同一個交易裡，任何錯誤都整批復原。寫入完成後會再印一次匯入結果。沒有略過確認的開關。
 
 可以重複執行（冪等）：
   products   商品（Product_Master）。以「貨號 SKU」完全相同為鍵：沒有就新增，有就更新
              品名、品牌、條碼、售價（MSRP）；備註欄有值才更新備註。不會刪除資料庫裡多的商品。
-  stock      庫存（Inventory_Snapshot 的 Current_Stock）。寫到 --location 指定的庫存地點，
+             貨號空白 → 拒絕；品名空白 → 用貨號並提醒；品牌空白 → 「無」；
+             條碼空白 → 「00000000」；售價空白 → 0。
+  stock      庫存（Inventory_Snapshot 的 Current_Stock）。寫到 --location（預設系統地點「公司總倉」），
              「設定成」檔案裡的數量（不是加上去），所以重跑不會重複加庫存。
              有變動的才寫一筆庫存異動（類別「匯入」），可在庫存紀錄查到。
+  defects    瑕疵庫存（Defect_Log）。依貨號加總數量，「設定成」預設退貨點的庫存：預設門市綁定的
+             退貨地點，找不到時用系統地點「退貨品」（可用 --defect-location 指定）。
   customers  會員（Customer_Master）。以正規化後的手機號碼為鍵：沒有就新增，有就更新姓名、
-             email、備註。新系統會員一定要有手機，沒有手機的列會被拒絕並列在報告裡。
-             會員等級（normal）與累計消費不會被改動。
+             email、備註。沒有手機的列會被拒絕（新系統手機必填且不可重複）。
+             共用同一個 email 的會員全部拒絕並列在報告裡。會員等級（normal）與累計消費不會被改動。
 
-不會匯入：Transaction_Log（歷史銷售）、PreOrder_Log（預購）、Shipment_Log（進貨）、
-Defect_Log（瑕疵）、User_Master（帳號；登入帳號由 oauth_account 管理）、System_Config 等。
+尚未匯入：Transaction_Log（歷史結帳單，對應方式待確認）。不會匯入：PreOrder_Log（預購）、
+Shipment_Log（進貨）、User_Master（帳號；登入帳號由 oauth_account 管理）、System_Config、點數。
 不會建立門市、庫存地點，也不會改門市商品清單（store_product / product_scope）。
 
 有被拒絕的列時，--execute 預設不寫入；確認報告後要略過那些列，請加上 --allow-rejects。
 
 選項：
   FILE                        舊系統匯出的 .xlsx
-  --only products,stock       指定範圍（可重複、可用逗號分隔；預設 products,stock,customers）
-  --location ID或名稱          庫存要寫入的庫存地點（匯入 stock 時必填，必須已存在）
+  --only products,stock       指定範圍（可重複、可用逗號分隔；預設 products,stock,defects,customers）
+  --location ID或名稱          庫存要寫入的庫存地點（預設系統地點「公司總倉」）
+  --defect-location ID或名稱   瑕疵庫存要寫入的地點（預設：預設門市的退貨地點）
   --negative-stock MODE       舊系統庫存為負數時：zero（預設，設為 0）、keep（照寫負數）、skip（不動）
   --vip-price-column COL      要寫進 VIP 價的欄位：none（預設，不寫）、Price_A_Std、Price_A_Bulk、Price_B
-  --default-brand NAME        品牌空白時改用這個品牌（預設不補，該列拒絕）
-  --barcode-fallback sku      條碼空白時用貨號當條碼（預設不補，新商品該列拒絕）
-  --duplicate-email MODE      同一個 email 出現在多位會員時：reject（預設，這些列都拒絕）、drop（照匯入但不寫 email）
+  --default-brand NAME        品牌空白時用的品牌（預設「無」）
+  --default-barcode CODE      條碼空白時用的條碼（預設「00000000」）
   --no-customer-note          不把舊系統等級／群組／運費設定寫進會員備註
   --operator NAME             寫進 created_by / 庫存異動操作人（預設「舊系統匯入」）
   --report PATH               逐列報告 CSV 路徑（預設 legacy_import_report_YYYYMMDD-HHMMSS.csv）
+  --show-warnings             畫面上也逐列列出有提醒的列（預設只在 CSV）
   --allow-rejects             有被拒絕的列時仍寫入其他列
   --execute                   真正寫入（預設試跑）
 
@@ -43,12 +48,11 @@ Excel 裡沒有時區的時間（Entry_Time）視為台北時間，換成 UTC �
 DATABASE_URL ＞ 專案根目錄的 .env。畫面與紀錄不會顯示資料庫密碼。
 
 用法：
-  python scripts/import_legacy_excel.py old.xlsx --location loc-company
-  python scripts/import_legacy_excel.py old.xlsx --only products
-  python scripts/import_legacy_excel.py old.xlsx --only customers --env-file .env.prod
-  python scripts/import_legacy_excel.py old.xlsx --location 公司總倉 --env-file .env.prod --execute
-  python scripts/import_legacy_excel.py old.xlsx --location loc-company --barcode-fallback sku \\
-      --default-brand 未分類 --report report.csv --allow-rejects --execute
+  python scripts/import_legacy_excel.py old.xlsx
+  python scripts/import_legacy_excel.py old.xlsx --env-file .env.prod
+  python scripts/import_legacy_excel.py old.xlsx --env-file .env.prod --allow-rejects --execute
+  python scripts/import_legacy_excel.py old.xlsx --only products,customers --show-warnings
+  python scripts/import_legacy_excel.py old.xlsx --location 公司總倉 --defect-location 退貨品 --report report.csv
 """
 
 from __future__ import annotations
@@ -91,16 +95,15 @@ from src.services.inventory_service import _write_movement  # noqa: E402
 from src.services.product_service import normalize_sku  # noqa: E402
 from src.services.store_product_import_service import _int, _text  # noqa: E402
 
-ENTITIES = ["products", "stock", "customers"]
+ENTITIES = ["products", "stock", "defects", "customers"]
 NEGATIVE_MODES = ["zero", "keep", "skip"]
 VIP_COLUMNS = ["none", "Price_A_Std", "Price_A_Bulk", "Price_B"]
 DEFAULT_OPERATOR = "舊系統匯入"
 IMPORT_SOURCE_TYPE = "import"
 SKIPPED_SHEETS = {
-    "Transaction_Log": "歷史銷售不匯入",
+    "Transaction_Log": "歷史結帳單尚未匯入（對應方式待確認）",
     "PreOrder_Log": "預購不匯入",
     "Shipment_Log": "進貨紀錄不匯入（庫存以 Inventory_Snapshot 為準）",
-    "Defect_Log": "瑕疵紀錄不匯入",
     "User_Master": "帳號不匯入（登入帳號由 oauth_account 管理）",
     "Brand": "品牌清單只用來提示",
     "System_Config": "設定不匯入",
@@ -168,6 +171,7 @@ class LegacyData:
     file_name: str
     products: List[ProductRow] = field(default_factory=list)
     stock: List[StockRow] = field(default_factory=list)
+    defects: List[StockRow] = field(default_factory=list)
     customers: List[CustomerRow] = field(default_factory=list)
     brand_list: List[str] = field(default_factory=list)
     other_sheets: Dict[str, int] = field(default_factory=dict)
@@ -242,17 +246,16 @@ def read_workbook(
     path: Path,
     *,
     vip_price_column: str = "none",
-    default_brand: Optional[str] = None,
-    barcode_fallback: Optional[str] = None,
+    default_brand: str = "無",
+    default_barcode: str = "00000000",
     customer_note: bool = True,
-    duplicate_email: str = "reject",
 ) -> LegacyData:
     import openpyxl
 
     wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
     try:
         data = LegacyData(file_name=path.name)
-        for sheet in ("Product_Master", "Inventory_Snapshot", "Customer_Master"):
+        for sheet in ("Product_Master", "Inventory_Snapshot", "Defect_Log", "Customer_Master"):
             if sheet not in wb.sheetnames:
                 data.missing_sheets.append(sheet)
 
@@ -262,18 +265,22 @@ def read_workbook(
 
         products = _sheet_rows(wb, "Product_Master")
         if products:
-            data.products = _read_products(products, vip_price_column, default_brand, barcode_fallback)
+            data.products = _read_products(products, vip_price_column, default_brand, default_barcode)
 
         stock = _sheet_rows(wb, "Inventory_Snapshot")
         if stock:
             data.stock = _read_stock(stock)
 
+        defects = _sheet_rows(wb, "Defect_Log")
+        if defects:
+            data.defects = _read_defects(defects)
+
         customers = _sheet_rows(wb, "Customer_Master")
         if customers:
-            data.customers = _read_customers(customers, customer_note, duplicate_email)
+            data.customers = _read_customers(customers, customer_note)
 
         for name in wb.sheetnames:
-            if name in ("Product_Master", "Inventory_Snapshot", "Customer_Master"):
+            if name in ("Product_Master", "Inventory_Snapshot", "Defect_Log", "Customer_Master"):
                 continue
             rows = _sheet_rows(wb, name)
             data.other_sheets[name] = len(rows[1]) if rows else 0
@@ -282,7 +289,7 @@ def read_workbook(
         wb.close()
 
 
-def _read_products(sheet, vip_price_column, default_brand, barcode_fallback) -> List[ProductRow]:
+def _read_products(sheet, vip_price_column, default_brand, default_barcode) -> List[ProductRow]:
     header, rows = sheet
     idx = _header_index(header)
     result: List[ProductRow] = []
@@ -302,26 +309,22 @@ def _read_products(sheet, vip_price_column, default_brand, barcode_fallback) -> 
             r.errors.append("貨號（SKU）空白")
         elif isinstance(raw_sku, (int, float)):
             r.warnings.append("貨號在 Excel 是數字格式；若原本有前導 0 已經遺失")
-        if not r.name:
-            r.errors.append("品名空白")
+        if not r.name and r.sku:
+            r.name = r.sku
+            r.warnings.append("品名空白，改用貨號當品名")
         if not r.brand:
-            if default_brand:
-                r.brand = default_brand
-                r.warnings.append(f"品牌空白，改用「{default_brand}」")
-            else:
-                r.errors.append("品牌空白")
+            r.brand = default_brand
+            r.warnings.append(f"品牌空白，改用「{default_brand}」")
         if not r.barcode:
-            if barcode_fallback == "sku" and r.sku:
-                r.barcode = r.sku
-                r.warnings.append("條碼空白，改用貨號當條碼")
-            else:
-                r.errors.append("條碼空白")
+            r.barcode = default_barcode
+            r.warnings.append(f"條碼空白，改用「{default_barcode}」")
 
         price, err = _int(_cell(values, idx, "MSRP"), "售價（MSRP）")  # type: ignore[arg-type]
         if err:
             r.errors.append(err)
         elif price is None:
-            r.errors.append("售價（MSRP）空白")
+            r.list_price = 0
+            r.warnings.append("售價（MSRP）空白，設為 0")
         elif price < 0:
             r.errors.append("售價（MSRP）不可為負數")
         else:
@@ -365,7 +368,7 @@ def _read_products(sheet, vip_price_column, default_brand, barcode_fallback) -> 
             others = sorted(by_norm[normalize_sku(r.sku)] - {r.sku})
             if others:
                 r.warnings.append("與檔案中的貨號 " + "、".join(others) + " 只差大小寫或符號")
-        if r.barcode and len(by_barcode[r.barcode]) > 1:
+        if r.barcode and r.barcode != default_barcode and len(by_barcode[r.barcode]) > 1:
             rows = [n for n in by_barcode[r.barcode] if n != r.row]
             r.warnings.append("條碼與檔案第 " + "、".join(map(str, rows)) + " 列相同")
     return result
@@ -400,6 +403,36 @@ def _read_stock(sheet) -> List[StockRow]:
     return result
 
 
+def _read_defects(sheet) -> List[StockRow]:
+    """瑕疵數量依貨號加總，之後「設定成」退貨點的庫存（不是相加），重跑不會重複。"""
+    header, rows = sheet
+    idx = _header_index(header)
+    by_sku: Dict[str, StockRow] = {}
+    result: List[StockRow] = []
+    for row_no, values in rows:
+        sku = _text(_cell(values, idx, "SKU"))  # type: ignore[arg-type]
+        qty, err = _int(_cell(values, idx, "Qty"), "數量（Qty）")  # type: ignore[arg-type]
+        if not sku:
+            bad = StockRow(row=row_no)
+            bad.errors.append("貨號（SKU）空白")
+            result.append(bad)
+            continue
+        if err or qty is None or qty <= 0:
+            bad = StockRow(row=row_no, sku=sku)
+            bad.errors.append(err or "數量（Qty）必須是正整數")
+            result.append(bad)
+            continue
+        r = by_sku.get(sku)
+        if r is None:
+            r = StockRow(row=row_no, sku=sku, quantity=0)
+            by_sku[sku] = r
+            result.append(r)
+        else:
+            r.warnings.append(f"同一貨號另有第 {row_no} 列，數量合併")
+        r.quantity = (r.quantity or 0) + qty
+    return result
+
+
 def _fix_phone(raw: object) -> Tuple[Optional[str], Optional[str]]:
     if raw is None:
         return None, None
@@ -411,7 +444,7 @@ def _fix_phone(raw: object) -> Tuple[Optional[str], Optional[str]]:
     return canonicalize_phone(str(raw)), None
 
 
-def _read_customers(sheet, customer_note: bool, duplicate_email: str = "reject") -> List[CustomerRow]:
+def _read_customers(sheet, customer_note: bool) -> List[CustomerRow]:
     header, rows = sheet
     idx = _header_index(header)
     result: List[CustomerRow] = []
@@ -442,7 +475,7 @@ def _read_customers(sheet, customer_note: bool, duplicate_email: str = "reject")
         if not r.name:
             r.errors.append("姓名空白")
         if not r.phone:
-            r.errors.append("沒有手機號碼（新系統會員必須有手機）")
+            r.errors.append("沒有手機號碼（新系統手機必填且不可重複）")
         if r.email and not _EMAIL_RE.match(r.email):
             r.errors.append("email 格式不正確")
         for msg in (
@@ -460,11 +493,7 @@ def _read_customers(sheet, customer_note: bool, duplicate_email: str = "reject")
         if r.phone and phones[r.phone] > 1:
             r.errors.append("手機在檔案中重複")
         if r.email and emails[r.email] > 1:
-            if duplicate_email == "drop":
-                r.warnings.append("email 在檔案中重複，這位會員不寫 email")
-                r.email = None
-            else:
-                r.errors.append("email 在檔案中重複")
+            r.errors.append("email 在檔案中重複（共用同一個 email 的會員都不匯入）")
     return result
 
 
@@ -480,6 +509,11 @@ class Plan:
     products: List[ProductRow]
     stock: List[StockRow]
     customers: List[CustomerRow]
+    defects: List[StockRow] = field(default_factory=list)
+    defect_location: Optional[InventoryLocation] = None
+
+    def rows_for(self, entity: str) -> list:
+        return {"products": self.products, "stock": self.stock, "defects": self.defects, "customers": self.customers}[entity]
 
     def summary(self) -> Dict[str, Counter]:
         result: Dict[str, Counter] = {}
@@ -487,6 +521,8 @@ class Plan:
             result["products"] = Counter(r.action for r in self.products)
         if "stock" in self.entities:
             result["stock"] = Counter(r.action for r in self.stock)
+        if "defects" in self.entities:
+            result["defects"] = Counter(r.action for r in self.defects)
         if "customers" in self.entities:
             result["customers"] = Counter(r.action for r in self.customers)
         return result
@@ -507,6 +543,20 @@ def find_location(db: Session, key: str) -> Optional[InventoryLocation]:
     return loc
 
 
+def find_defect_location(db: Session, key: Optional[str]) -> Optional[InventoryLocation]:
+    """瑕疵庫存要放的退貨點。沒指定時：預設門市綁定的退貨地點，再來是系統地點「退貨品」。"""
+    if key:
+        return find_location(db, key)
+    from src.models.system import StoreBranch
+
+    store = db.scalar(select(StoreBranch).where(StoreBranch.is_default.is_(True)))
+    if store is not None:
+        loc = db.get(InventoryLocation, store.returned_inventory_location_id)
+        if loc is not None:
+            return loc
+    return db.scalar(select(InventoryLocation).where(InventoryLocation.system_role == "defective"))
+
+
 def build_plan(
     db: Session,
     data: LegacyData,
@@ -515,6 +565,7 @@ def build_plan(
     location: Optional[InventoryLocation],
     negative_stock: str = "zero",
     vip_price_column: str = "none",
+    defect_location: Optional[InventoryLocation] = None,
 ) -> Plan:
     # 每次重新規劃都從讀檔結果複製，避免上一次規劃留下的狀態。
     import copy
@@ -522,10 +573,14 @@ def build_plan(
     products = copy.deepcopy(data.products)
     stock = copy.deepcopy(data.stock)
     customers = copy.deepcopy(data.customers)
-    plan = Plan(list(entities), location, negative_stock, vip_price_column, products, stock, customers)
+    defects = copy.deepcopy(data.defects)
+    plan = Plan(
+        list(entities), location, negative_stock, vip_price_column, products, stock, customers,
+        defects=defects, defect_location=defect_location,
+    )
 
     existing: Dict[str, Product] = {}
-    wanted = sorted({r.sku for r in products + stock if r.sku})  # type: ignore[operator]
+    wanted = sorted({r.sku for r in products + stock + defects if r.sku})  # type: ignore[operator]
     for chunk in _chunks(wanted):
         for p in db.scalars(select(Product).where(Product.sku.in_(list(chunk)))).all():
             existing[p.sku] = p
@@ -533,7 +588,9 @@ def build_plan(
     if "products" in entities:
         _plan_products(db, plan, existing, data.brand_list)
     if "stock" in entities:
-        _plan_stock(db, plan, existing)
+        _plan_stock(db, plan, existing, plan.stock, location, plan.negative_stock)
+    if "defects" in entities:
+        _plan_stock(db, plan, existing, plan.defects, defect_location, "zero")
     if "customers" in entities:
         _plan_customers(db, plan)
     return plan
@@ -558,7 +615,7 @@ def _plan_products(db: Session, plan: Plan, existing: Dict[str, Product], brand_
             variants = sorted(by_key["".join(ch for ch in r.brand.lower() if ch.isalnum())] - {r.brand})
             if variants:
                 r.warnings.append("品牌與 " + "、".join(variants) + " 只差大小寫或符號")
-            elif brand_list and r.brand not in known:
+            elif brand_list and r.brand not in known and not any("品牌空白" in w for w in r.warnings):
                 r.warnings.append("品牌不在 Brand 工作表")
         if r.errors:
             r.action = "reject"
@@ -587,8 +644,14 @@ def _plan_products(db: Session, plan: Plan, existing: Dict[str, Product], brand_
         r.action = "update" if diffs else "unchanged"
 
 
-def _plan_stock(db: Session, plan: Plan, existing: Dict[str, Product]) -> None:
-    loc = plan.location
+def _plan_stock(
+    db: Session,
+    plan: Plan,
+    existing: Dict[str, Product],
+    rows: List[StockRow],
+    loc: Optional[InventoryLocation],
+    negative_stock: str,
+) -> None:
     importing_products = "products" in plan.entities
     product_rows = {r.sku: r for r in plan.products}
     ids = [p.id for p in existing.values()]
@@ -602,7 +665,7 @@ def _plan_stock(db: Session, plan: Plan, existing: Dict[str, Product]) -> None:
             ).all():
                 qty[inv.product_id] = inv.quantity
 
-    for r in plan.stock:
+    for r in rows:
         if loc is None:
             r.errors.append("沒有指定庫存地點")
         p = existing.get(r.sku or "")
@@ -620,11 +683,11 @@ def _plan_stock(db: Session, plan: Plan, existing: Dict[str, Product]) -> None:
         r.old_qty = qty.get(p.id, 0) if p is not None else 0
         target = r.quantity or 0
         if target < 0:
-            if plan.negative_stock == "skip":
+            if negative_stock == "skip":
                 r.warnings.append(f"舊系統庫存為負數（{target}），不更動")
                 r.action = "skip"
                 continue
-            if plan.negative_stock == "zero":
+            if negative_stock == "zero":
                 r.warnings.append(f"舊系統庫存為負數（{target}），設為 0")
                 target = 0
             else:
@@ -717,61 +780,11 @@ def apply_plan(db: Session, plan: Plan, *, operator: str, file_name: str) -> Dic
         db.flush()
 
     if "stock" in plan.entities and plan.location is not None:
-        loc = db.scalar(
-            select(InventoryLocation).where(InventoryLocation.id == plan.location.id).with_for_update()
+        written["stock_rows_set"] += _apply_stock(db, plan.stock, plan.location, operator, f"舊系統匯入：{file_name}")
+    if "defects" in plan.entities and plan.defect_location is not None:
+        written["defect_rows_set"] += _apply_stock(
+            db, plan.defects, plan.defect_location, operator, f"舊系統匯入瑕疵庫存：{file_name}"
         )
-        if loc is None:
-            raise RuntimeError("庫存地點在寫入前被刪除")
-        set_rows = [r for r in plan.stock if r.action == "set"]
-        products_by_sku: Dict[str, Product] = {}
-        for chunk in _chunks(sorted({r.sku for r in set_rows if r.sku})):
-            for p in db.scalars(select(Product).where(Product.sku.in_(list(chunk)))).all():
-                products_by_sku[p.sku] = p
-        # 一次鎖住這個地點要改的庫存列；沒有的才新增。
-        stocks: Dict[str, ProductInventory] = {}
-        pids = sorted({products_by_sku[r.sku or ""].id for r in set_rows})
-        for chunk in _chunks(pids):
-            for inv in db.scalars(
-                select(ProductInventory)
-                .where(ProductInventory.location == loc.id, ProductInventory.product_id.in_(list(chunk)))
-                .with_for_update()
-            ).all():
-                stocks[inv.product_id] = inv
-        source_id = f"imp-{uuid.uuid4().hex[:12]}"
-        reason = f"舊系統匯入：{file_name}"
-        seq = 0
-        for r in set_rows:
-            product = products_by_sku[r.sku or ""]
-            stock = stocks.get(product.id)
-            if stock is None:
-                stock = ProductInventory(product_id=product.id, location=loc.id, location_name=loc.name, quantity=0)
-                db.add(stock)
-                stocks[product.id] = stock
-            old = stock.quantity
-            delta = (r.target or 0) - old
-            if delta == 0:
-                continue
-            stock.quantity = r.target or 0
-            stock.location_name = loc.name
-            _write_movement(
-                db,
-                movement_type="import",
-                product_id=product.id,
-                sku=product.sku,
-                name=product.name,
-                location_id=loc.id,
-                location_name=loc.name,
-                quantity_delta=delta,
-                quantity_after=stock.quantity,
-                reason=reason,
-                source_type=IMPORT_SOURCE_TYPE,
-                source_id=source_id,
-                operator_name=operator,
-                seq=seq,
-            )
-            seq += 1
-            written["stock_rows_set"] += 1
-        db.flush()
 
     if "customers" in plan.entities:
         ids = [r.customer_id for r in plan.customers if r.action == "update" and r.customer_id]
@@ -813,6 +826,62 @@ def apply_plan(db: Session, plan: Plan, *, operator: str, file_name: str) -> Dic
 # ---- 報告 ----------------------------------------------------------------
 
 
+def _apply_stock(
+    db: Session, rows: List[StockRow], location: InventoryLocation, operator: str, reason: str
+) -> int:
+    loc = db.scalar(select(InventoryLocation).where(InventoryLocation.id == location.id).with_for_update())
+    if loc is None:
+        raise RuntimeError("庫存地點在寫入前被刪除")
+    set_rows = [r for r in rows if r.action == "set"]
+    products_by_sku: Dict[str, Product] = {}
+    for chunk in _chunks(sorted({r.sku for r in set_rows if r.sku})):
+        for p in db.scalars(select(Product).where(Product.sku.in_(list(chunk)))).all():
+            products_by_sku[p.sku] = p
+    # 一次鎖住這個地點要改的庫存列；沒有的才新增。
+    stocks: Dict[str, ProductInventory] = {}
+    pids = sorted({products_by_sku[r.sku or ""].id for r in set_rows})
+    for chunk in _chunks(pids):
+        for inv in db.scalars(
+            select(ProductInventory)
+            .where(ProductInventory.location == loc.id, ProductInventory.product_id.in_(list(chunk)))
+            .with_for_update()
+        ).all():
+            stocks[inv.product_id] = inv
+    source_id = f"imp-{uuid.uuid4().hex[:12]}"
+    seq = 0
+    for r in set_rows:
+        product = products_by_sku[r.sku or ""]
+        stock = stocks.get(product.id)
+        if stock is None:
+            stock = ProductInventory(product_id=product.id, location=loc.id, location_name=loc.name, quantity=0)
+            db.add(stock)
+            stocks[product.id] = stock
+        delta = (r.target or 0) - stock.quantity
+        if delta == 0:
+            continue
+        stock.quantity = r.target or 0
+        stock.location_name = loc.name
+        _write_movement(
+            db,
+            movement_type="import",
+            product_id=product.id,
+            sku=product.sku,
+            name=product.name,
+            location_id=loc.id,
+            location_name=loc.name,
+            quantity_delta=delta,
+            quantity_after=stock.quantity,
+            reason=reason,
+            source_type=IMPORT_SOURCE_TYPE,
+            source_id=source_id,
+            operator_name=operator,
+            seq=seq,
+        )
+        seq += 1
+    db.flush()
+    return seq
+
+
 def _mask_phone(phone: Optional[str]) -> str:
     if not phone:
         return ""
@@ -834,6 +903,10 @@ def report_rows(plan: Plan) -> List[List[str]]:
         for r in plan.stock:
             detail = "" if r.target is None else f"{r.old_qty} → {r.target}"
             add("Inventory_Snapshot", "stock", r, r.sku or "", detail)
+    if "defects" in plan.entities:
+        for r in plan.defects:
+            detail = "" if r.target is None else f"{r.old_qty} → {r.target}"
+            add("Defect_Log", "defects", r, r.sku or "", detail)
     if "customers" in plan.entities:
         for r in plan.customers:
             add("Customer_Master", "customers", r, _mask_phone(r.phone), ",".join(r.diffs))
@@ -857,18 +930,38 @@ ACTION_LABELS = {
 }
 
 
-def format_summary(plan: Plan, data: LegacyData, target: str, redacted: str) -> str:
+SHEET_OF = {
+    "products": "Product_Master",
+    "stock": "Inventory_Snapshot",
+    "defects": "Defect_Log",
+    "customers": "Customer_Master",
+}
+ENTITY_LABELS = {"products": "商品", "stock": "庫存", "defects": "瑕疵庫存", "customers": "會員"}
+
+
+def _row_key(entity: str, r) -> str:
+    if entity == "customers":
+        return _mask_phone(r.phone) or "(無手機)"
+    return r.sku or "(無貨號)"
+
+
+def format_summary(
+    plan: Plan, data: LegacyData, target: str, redacted: str, *, title: str = "試跑結果", show_warnings: bool = False
+) -> str:
     lines = [f"Database: {redacted}", f"Target:   {target}", f"File:     {data.file_name}"]
-    if plan.location is not None:
-        lines.append(f"Location: {plan.location.name} ({plan.location.id})")
+    if "stock" in plan.entities and plan.location is not None:
+        lines.append(f"庫存地點：{plan.location.name} ({plan.location.id})")
+    if "defects" in plan.entities and plan.defect_location is not None:
+        lines.append(f"瑕疵退貨點：{plan.defect_location.name} ({plan.defect_location.id})")
     if data.missing_sheets:
         lines.append("Missing sheets: " + ", ".join(data.missing_sheets))
     lines.append("")
+    lines.append(f"==== {title} ====")
     for entity, counts in plan.summary().items():
-        rows = {"products": plan.products, "stock": plan.stock, "customers": plan.customers}[entity]
+        rows = plan.rows_for(entity)
         parts = [f"{ACTION_LABELS.get(a, a)} {counts[a]}" for a in ACTION_LABELS if counts.get(a)]
-        lines.append(f"[{entity}] {len(rows)} 列：" + ("、".join(parts) or "無資料"))
-        if entity == "stock":
+        lines.append(f"[{entity}] {ENTITY_LABELS[entity]} {len(rows)} 列：" + ("、".join(parts) or "無資料"))
+        if entity in ("stock", "defects"):
             set_rows = [r for r in rows if r.action == "set"]
             lines.append(
                 f"    寫入後此地點庫存合計 {sum(r.target or 0 for r in rows if r.target is not None)}"
@@ -877,12 +970,29 @@ def format_summary(plan: Plan, data: LegacyData, target: str, redacted: str) -> 
             lost = sum(r.quantity for r in rows if r.action == "reject" and (r.quantity or 0) > 0)
             if lost:
                 lines.append(f"    被拒絕列的正數庫存合計 {lost}（不會寫入）")
-        reasons = Counter(m for r in rows for m in r.errors)
-        for msg, n in reasons.most_common(12):
-            lines.append(f"    拒絕原因 {n:>5}  {_generic(msg)}")
+        reasons = Counter(_generic(m) for r in rows for m in r.errors)
+        for msg, n in reasons.most_common():
+            lines.append(f"    拒絕原因 {n:>5}  {msg}")
         warns = Counter(_generic(m) for r in rows for m in r.warnings)
-        for msg, n in warns.most_common(12):
+        for msg, n in warns.most_common():
             lines.append(f"    提醒     {n:>5}  {msg}")
+
+    failed = [(e, r) for e in plan.summary() for r in plan.rows_for(e) if r.action == "reject"]
+    if failed:
+        lines.append("")
+        lines.append(f"==== 失敗（不匯入）的列：{len(failed)} 列 ====")
+        for entity, r in failed:
+            msgs = [f"錯誤：{m}" for m in r.errors] + [f"提醒：{m}" for m in r.warnings]
+            lines.append(f"  {SHEET_OF[entity]} 第 {r.row} 列 {_row_key(entity, r)}：" + "；".join(msgs))
+    warned = [(e, r) for e in plan.summary() for r in plan.rows_for(e) if r.action != "reject" and r.warnings]
+    if warned:
+        lines.append("")
+        if show_warnings:
+            lines.append(f"==== 有提醒、仍會匯入的列：{len(warned)} 列 ====")
+            for entity, r in warned:
+                lines.append(f"  {SHEET_OF[entity]} 第 {r.row} 列 {_row_key(entity, r)}：" + "；".join(r.warnings))
+        else:
+            lines.append(f"有提醒、仍會匯入的列：{len(warned)} 列（逐列明細見報告 CSV，或加 --show-warnings）")
     skipped = [f"{k}({v} 列)" for k, v in data.other_sheets.items()]
     if skipped:
         lines.append("")
@@ -921,12 +1031,13 @@ def main(
     parser.add_argument("--url", default=None, help="database URL")
     parser.add_argument("--env-file", dest="env_file", default=None, metavar="PATH")
     parser.add_argument("--only", action="append", default=None, metavar="ENTITIES")
-    parser.add_argument("--location", default=None, help="inventory location id or name for stock")
+    parser.add_argument("--location", default=None, help="inventory location id or name for stock (default: 公司總倉 system location)")
+    parser.add_argument("--defect-location", default=None, help="location for Defect_Log stock (default: default store's return location)")
+    parser.add_argument("--show-warnings", action="store_true")
     parser.add_argument("--negative-stock", choices=NEGATIVE_MODES, default="zero")
     parser.add_argument("--vip-price-column", choices=VIP_COLUMNS, default="none")
-    parser.add_argument("--default-brand", default=None)
-    parser.add_argument("--barcode-fallback", choices=["sku"], default=None)
-    parser.add_argument("--duplicate-email", choices=["reject", "drop"], default="reject")
+    parser.add_argument("--default-brand", default="無")
+    parser.add_argument("--default-barcode", default="00000000")
     parser.add_argument("--no-customer-note", dest="customer_note", action="store_false")
     parser.add_argument("--operator", default=DEFAULT_OPERATOR)
     parser.add_argument("--report", default=None, metavar="PATH")
@@ -939,9 +1050,6 @@ def main(
         print(f"Unknown entity: {', '.join(unknown)}. Choose from {', '.join(ENTITIES)}.", file=stderr)
         return 2
     entities = [e for e in ENTITIES if e in entities]
-    if "stock" in entities and not args.location:
-        print("--location is required when importing stock (use --only to skip stock).", file=stderr)
-        return 2
     path = Path(args.file)
     if not path.is_file():
         print(f"File not found: {path}", file=stderr)
@@ -959,13 +1067,13 @@ def main(
     data = read_workbook(
         path,
         vip_price_column=args.vip_price_column,
-        default_brand=(args.default_brand or "").strip() or None,
-        barcode_fallback=args.barcode_fallback,
+        default_brand=(args.default_brand or "").strip() or "無",
+        default_barcode=(args.default_barcode or "").strip() or "00000000",
         customer_note=args.customer_note,
-        duplicate_email=args.duplicate_email,
     )
-    required = {"products": "Product_Master", "stock": "Inventory_Snapshot", "customers": "Customer_Master"}
-    missing = [required[e] for e in entities if required[e] in data.missing_sheets]
+    if not args.only and "Defect_Log" in data.missing_sheets:
+        entities = [e for e in entities if e != "defects"]  # 沒有瑕疵表時預設略過，不算錯誤
+    missing = [SHEET_OF[e] for e in entities if SHEET_OF[e] in data.missing_sheets]
     if missing:
         print("Missing sheet(s): " + ", ".join(missing), file=stderr)
         return 2
@@ -973,24 +1081,54 @@ def main(
     engine = create_engine(url)
     try:
         with Session(engine) as db:
+            def _existing() -> str:
+                return ", ".join(
+                    f"{l.id}（{l.name}）" for l in db.scalars(select(InventoryLocation).order_by(InventoryLocation.id))
+                ) or "(none)"
+
             location = None
             if "stock" in entities:
-                location = find_location(db, args.location)
+                if args.location:
+                    location = find_location(db, args.location)
+                else:
+                    location = db.scalar(select(InventoryLocation).where(InventoryLocation.system_role == "company"))
                 if location is None:
-                    names = ", ".join(
-                        f"{l.id}（{l.name}）" for l in db.scalars(select(InventoryLocation).order_by(InventoryLocation.id))
-                    )
-                    print(f"Location not found: {args.location}. Existing: {names or '(none)'}", file=stderr)
+                    print(f"Location not found: {args.location or '公司總倉'}. Existing: {_existing()}", file=stderr)
                     return 2
-            kwargs = dict(location=location, negative_stock=args.negative_stock, vip_price_column=args.vip_price_column)
+            defect_location = None
+            if "defects" in entities:
+                defect_location = find_defect_location(db, args.defect_location)
+                if defect_location is None:
+                    print(
+                        f"Defect location not found: {args.defect_location or '預設退貨點'}. Existing: {_existing()}",
+                        file=stderr,
+                    )
+                    return 2
+            if location is not None and defect_location is not None and location.id == defect_location.id:
+                print("Stock location and defect location must be different.", file=stderr)
+                return 2
+            kwargs = dict(
+                location=location,
+                defect_location=defect_location,
+                negative_stock=args.negative_stock,
+                vip_price_column=args.vip_price_column,
+            )
             plan = build_plan(db, data, entities, **kwargs)
-            if location is not None:
-                db.expunge(location)  # 摘要還要用到名稱
+            for loc in (location, defect_location):
+                if loc is not None:
+                    db.expunge(loc)  # 摘要還要用到名稱
             db.rollback()
 
         report_path = Path(args.report or f"legacy_import_report_{datetime.now():%Y%m%d-%H%M%S}.csv")
         write_report(report_path, plan)
-        print(format_summary(plan, data, target, redacted), file=stdout)
+        print(
+            format_summary(
+                plan, data, target, redacted,
+                title="試跑結果（尚未寫入）" if not args.execute else "即將寫入",
+                show_warnings=args.show_warnings,
+            ),
+            file=stdout,
+        )
         print(f"\nReport: {report_path}", file=stdout)
 
         if not args.execute:
@@ -1015,11 +1153,22 @@ def main(
 
         with Session(engine) as db:
             with db.begin():
-                location = db.get(InventoryLocation, location.id) if location is not None else None
-                fresh = build_plan(db, data, entities, **dict(kwargs, location=location))
+                fresh_kwargs = dict(
+                    kwargs,
+                    location=db.get(InventoryLocation, location.id) if location is not None else None,
+                    defect_location=(
+                        db.get(InventoryLocation, defect_location.id) if defect_location is not None else None
+                    ),
+                )
+                fresh = build_plan(db, data, entities, **fresh_kwargs)
                 if fresh.summary() != plan.summary():
                     raise RuntimeError("資料庫在確認期間有變動，請重新試跑。Nothing written.")
                 written = apply_plan(db, fresh, operator=args.operator, file_name=data.file_name)
+        print("\n==== 匯入完成 ====", file=stdout)
+        for entity, counts in fresh.summary().items():
+            parts = [f"{ACTION_LABELS.get(a, a)} {counts[a]}" for a in ACTION_LABELS if counts.get(a)]
+            print(f"[{entity}] {ENTITY_LABELS[entity]}：" + ("、".join(parts) or "無資料"), file=stdout)
+        print(f"失敗（未匯入）共 {fresh.rejected()} 列，明細見上方清單與報告 {report_path}", file=stdout)
         print("Done. " + ", ".join(f"{k}={v}" for k, v in sorted(written.items())), file=stdout)
         return 0
     except RuntimeError as exc:

@@ -56,7 +56,7 @@ def _product(sku, barcode="4710000000001", brand="QA-Brand", name="QA 測試車"
     return [None, sku, barcode, brand, name, msrp, std, 48, bulk, b, "NA", None, "qa", T0, note]
 
 
-def _workbook(path: Path, products=None, stock=None, customers=None, extra_sheets=True) -> Path:
+def _workbook(path: Path, products=None, stock=None, customers=None, defects=None, extra_sheets=True) -> Path:
     wb = openpyxl.Workbook()
     wb.remove(wb.active)
     if products is not None:
@@ -75,6 +75,11 @@ def _workbook(path: Path, products=None, stock=None, customers=None, extra_sheet
         ws.append(CUSTOMER_HEADER)
         for row in customers:
             ws.append(row)
+    if defects is not None:
+        ws = wb.create_sheet("Defect_Log")
+        ws.append(["Date", "Order_ID", "Customer", "SKU", "Qty", "Original_Price", "Note", "Entry_User"])
+        for sku, qty in defects:
+            ws.append([T0, "PAY-QA-D", "Retail", sku, qty, 500, "POS新單(瑕疵)", "qa"])
     if extra_sheets:
         ws = wb.create_sheet("Transaction_Log")
         ws.append(["Transaction_Date", "Order_ID", "SKU", "Qty"])
@@ -89,12 +94,13 @@ def _default_workbook(tmp_path: Path) -> Path:
         products=[
             _product("QA-SKU-1", note="QA 備註"),
             _product("QA-SKU-2", barcode="4710000000002", msrp=0),
-            _product("QA-SKU-3", barcode=None),  # 條碼空白
-            _product("QA-SKU-4", barcode="4710000000004", brand=None),  # 品牌空白
+            _product("QA-SKU-3", barcode=None),  # 條碼空白 → 00000000
+            _product("QA-SKU-4", barcode="4710000000004", brand=None),  # 品牌空白 → 無
             _product("QA-DUP", barcode="4710000000005"),
             _product("QA-DUP", barcode="4710000000006"),
             _product(12345, barcode=4710000000007),  # 數字貨號
-            _product(None, barcode="-"),  # 貨號空白
+            _product(None, barcode="-"),  # 貨號空白 → 拒絕
+            _product("QA-SKU-5", barcode="-", name=None, msrp=None),  # 品名空白、售價空白
         ],
         stock=[
             ("QA-SKU-1", 10, 3),  # 7
@@ -104,6 +110,7 @@ def _default_workbook(tmp_path: Path) -> Path:
             (12345, 0, 0),
             ("QA-MISSING", 5, 0),  # 沒有這個商品
         ],
+        defects=[("QA-SKU-1", 1), ("QA-SKU-1", 2), ("QA-SKU-2", 1), ("QA-MISSING", 1), (None, 1)],
         customers=[
             ["QA 會員甲", "0900-000-001", "qa-a@example.com", "Retail", None, None, None, None, "qa", T0],
             ["QA 會員乙", 900000002, None, "A", 100, 1000, "順豐", "Group_QA", "qa", None],  # 數字手機
@@ -123,8 +130,11 @@ def db_url(tmp_path):
     with Session(engine) as db:
         db.add_all(
             [
-                InventoryLocation(id="loc-qa", name="QA 總倉", is_default=False, display_order=1),
+                InventoryLocation(id="loc-qa", name="QA 總倉", is_default=False, display_order=1, system_role="company"),
                 InventoryLocation(id="loc-qa-2", name="QA 門市", is_default=False, display_order=2),
+                InventoryLocation(
+                    id="loc-qa-def", name="QA 退貨品", is_default=False, display_order=3, system_role="defective"
+                ),
             ]
         )
         db.commit()
@@ -165,26 +175,36 @@ def _report(path):
 
 def test_dry_run_writes_nothing_and_reports_reasons(tmp_path, db_url):
     xlsx = _default_workbook(tmp_path)
-    code, out, err, report = _run(db_url, xlsx, "--location", "loc-qa")
+    code, out, err, report = _run(db_url, xlsx)
     assert code == 0, err
     assert "Dry run only" in out
     assert _counts(db_url) == {"product": 0, "customer": 0, "inventory": 0, "movement": 0}
-    assert "[products] 8 列：新增 3、拒絕 5" in out
+    assert "[products] 商品 9 列：新增 6、拒絕 3" in out
+    assert "庫存地點：QA 總倉 (loc-qa)" in out  # 預設系統地點「公司總倉」
+    assert "瑕疵退貨點：QA 退貨品 (loc-qa-def)" in out  # 沒有預設門市時用系統地點「退貨品」
+    assert "==== 失敗（不匯入）的列" in out
+    assert "Product_Master 第 7 列 QA-DUP：錯誤：貨號在檔案中重複" in out
     assert "Transaction_Log(1 列)" in out
 
     rows = _report(report)
     by = {(r["entity"], r["key"]): r for r in rows if r["entity"] != "customers"}
-    assert "條碼空白" in by[("products", "QA-SKU-3")]["messages"]
-    assert "品牌空白" in by[("products", "QA-SKU-4")]["messages"]
+    assert "條碼空白，改用「00000000」" in by[("products", "QA-SKU-3")]["messages"]
+    assert "品牌空白，改用「無」" in by[("products", "QA-SKU-4")]["messages"]
+    assert "品名空白，改用貨號當品名" in by[("products", "QA-SKU-5")]["messages"]
+    assert "售價（MSRP）空白，設為 0" in by[("products", "QA-SKU-5")]["messages"]
+    assert by[("products", "QA-SKU-5")]["action"] == "create"
     assert "貨號在檔案中重複" in by[("products", "QA-DUP")]["messages"]
     assert "數字格式" in by[("products", "12345")]["messages"]
-    assert by[("products", "QA-SKU-2")]["action"] == "create"
+    assert by[("products", "")]["action"] == "reject"  # 空白貨號那列
     assert by[("stock", "QA-SKU-1")]["detail"] == "0 → 7"
     assert by[("stock", "QA-SKU-2")]["detail"] == "0 → 0"
     assert "負數" in by[("stock", "QA-SKU-2")]["messages"]
-    assert "商品列被拒絕" in by[("stock", "QA-SKU-3")]["messages"]
+    assert by[("stock", "QA-SKU-3")]["action"] == "set"
     assert "找不到這個貨號的商品" in by[("stock", "QA-MISSING")]["messages"]
-    assert ("products", "") in by  # 空白貨號那列
+    assert by[("defects", "QA-SKU-1")]["detail"] == "0 → 3"  # 兩列合併
+    assert by[("defects", "QA-SKU-2")]["detail"] == "0 → 1"
+    assert by[("defects", "QA-MISSING")]["action"] == "reject"
+    assert by[("defects", "")]["action"] == "reject"
 
     customers = [r for r in rows if r["entity"] == "customers"]
     actions = sorted(r["action"] for r in customers)
@@ -220,28 +240,43 @@ def test_execute_writes_and_rerun_is_idempotent(tmp_path, db_url):
     args = ("--location", "QA 總倉", "--execute", "--allow-rejects")
     code, out, err, _ = _run(db_url, xlsx, *args, stdin_text=_target(db_url) + "\n")
     assert code == 0, err
-    assert "products_created=3" in out
+    assert "==== 匯入完成 ====" in out
+    assert "[products] 商品：新增 6、拒絕 3" in out
+    assert "products_created=6" in out
     assert "customers_created=2" in out
+    assert "defect_rows_set=2" in out
 
     engine = create_engine(db_url)
     with Session(engine) as db:
         products = {p.sku: p for p in db.scalars(select(Product))}
-        assert set(products) == {"QA-SKU-1", "QA-SKU-2", "12345"}
+        assert set(products) == {"QA-SKU-1", "QA-SKU-2", "QA-SKU-3", "QA-SKU-4", "QA-SKU-5", "12345"}
         p1 = products["QA-SKU-1"]
         assert (p1.brand, p1.barcode, p1.list_price, p1.vip_price, p1.note) == ("QA-Brand", "4710000000001", 500, None, "QA 備註")
         assert p1.normalized_sku == "QASKU1"
         assert p1.created_by == "舊系統匯入"
         assert p1.created_at.replace(tzinfo=timezone.utc) == datetime(2026, 3, 1, 2, 30, tzinfo=timezone.utc)
         assert products["12345"].barcode == "4710000000007"
+        assert products["QA-SKU-3"].barcode == "00000000"
+        assert products["QA-SKU-4"].brand == "無"
+        p5 = products["QA-SKU-5"]
+        assert (p5.name, p5.list_price, p5.barcode) == ("QA-SKU-5", 0, "00000000")
 
-        stock = {i.product_id: i.quantity for i in db.scalars(select(ProductInventory))}
-        assert stock == {p1.id: 7}  # 負數設為 0：0 → 0 沒有變動，不建立庫存列
-        moves = list(db.scalars(select(InventoryMovement)))
+        stock = {(i.product_id, i.location): i.quantity for i in db.scalars(select(ProductInventory))}
+        assert stock == {
+            (p1.id, "loc-qa"): 7,
+            (products["QA-SKU-3"].id, "loc-qa"): 4,
+            (products["QA-SKU-4"].id, "loc-qa"): 1,
+            (p1.id, "loc-qa-def"): 3,
+            (products["QA-SKU-2"].id, "loc-qa-def"): 1,
+        }
+        moves = list(db.scalars(select(InventoryMovement).where(InventoryMovement.product_id == p1.id, InventoryMovement.location_id == "loc-qa")))
         assert len(moves) == 1
         m = moves[0]
-        assert (m.type, m.source_type, m.quantity_delta, m.quantity_after, m.location_id) == ("import", "import", 7, 7, "loc-qa")
+        assert (m.type, m.source_type, m.quantity_delta, m.quantity_after) == ("import", "import", 7, 7)
         assert m.sku == "QA-SKU-1" and m.name == "QA 測試車"
         assert m.reason == "舊系統匯入：legacy.xlsx"
+        d = db.scalar(select(InventoryMovement).where(InventoryMovement.location_id == "loc-qa-def", InventoryMovement.product_id == p1.id))
+        assert d.reason == "舊系統匯入瑕疵庫存：legacy.xlsx"
 
         customers = {c.name: c for c in db.scalars(select(Customer))}
         assert set(customers) == {"QA 會員甲", "QA 會員乙"}
@@ -252,29 +287,31 @@ def test_execute_writes_and_rerun_is_idempotent(tmp_path, db_url):
         assert b.note == "舊系統等級：A；群組：Group_QA；預設運費：100；免運門檻：1000；常用物流：順豐"
 
         # 有人在新系統改了庫存：重跑會設回檔案數量（不是再加 7）。
-        db.scalar(select(ProductInventory)).quantity = 2
+        db.scalar(select(ProductInventory).where(ProductInventory.product_id == p1.id, ProductInventory.location == "loc-qa")).quantity = 2
         db.commit()
     engine.dispose()
+    movements_before = _counts(db_url)["movement"]
 
-    code, out, err, report = _run(db_url, xlsx, "--location", "loc-qa")
-    assert "[products] 8 列：不變 3、拒絕 5" in out
-    assert "[customers] 5 列：不變 2、拒絕 3" in out
+    code, out, err, report = _run(db_url, xlsx)
+    assert "[products] 商品 9 列：不變 6、拒絕 3" in out
+    assert "[customers] 會員 5 列：不變 2、拒絕 3" in out
     code, out, err, _ = _run(db_url, xlsx, *args, stdin_text=_target(db_url) + "\n")
     assert code == 0, err
     assert "stock_rows_set=1" in out
+    assert "defect_rows_set=0" in out
     assert "products_created" not in out
     engine = create_engine(db_url)
     with Session(engine) as db:
-        assert db.scalar(select(ProductInventory)).quantity == 7
-        deltas = sorted(m.quantity_delta for m in db.scalars(select(InventoryMovement)))
-        assert deltas == [5, 7]
+        inv = db.scalar(select(ProductInventory).where(ProductInventory.location == "loc-qa", ProductInventory.quantity == 7))
+        assert inv is not None
     engine.dispose()
-    assert _counts(db_url)["product"] == 3
+    assert _counts(db_url)["product"] == 6
+    assert _counts(db_url)["movement"] == movements_before + 1
 
     # 第三次完全沒有變動。
     code, out, err, _ = _run(db_url, xlsx, *args, stdin_text=_target(db_url) + "\n")
     assert code == 0, err
-    assert _counts(db_url)["movement"] == 2
+    assert _counts(db_url)["movement"] == movements_before + 1
 
 
 def test_updates_existing_rows_by_natural_key(tmp_path, db_url):
@@ -312,39 +349,61 @@ def test_updates_existing_rows_by_natural_key(tmp_path, db_url):
     engine.dispose()
 
 
-def test_flags_fill_and_negative_modes(tmp_path, db_url):
+def test_flags_and_negative_modes(tmp_path, db_url):
     xlsx = _default_workbook(tmp_path)
     code, out, err, report = _run(
-        db_url, xlsx, "--location", "loc-qa", "--barcode-fallback", "sku", "--default-brand", "QA-未分類",
-        "--negative-stock", "keep", "--vip-price-column", "Price_B", "--duplicate-email", "drop",
-        "--no-customer-note", "--execute", "--allow-rejects", stdin_text=_target(db_url) + "\n",
+        db_url, xlsx, "--default-brand", "QA-未分類", "--default-barcode", "QA-0000",
+        "--negative-stock", "keep", "--vip-price-column", "Price_B", "--defect-location", "QA 門市",
+        "--no-customer-note", "--show-warnings", "--execute", "--allow-rejects", stdin_text=_target(db_url) + "\n",
     )
     assert code == 0, err
+    assert "==== 有提醒、仍會匯入的列" in out
     engine = create_engine(db_url)
     with Session(engine) as db:
         products = {p.sku: p for p in db.scalars(select(Product))}
-        assert products["QA-SKU-3"].barcode == "QA-SKU-3"
+        assert products["QA-SKU-3"].barcode == "QA-0000"
         assert products["QA-SKU-4"].brand == "QA-未分類"
         assert products["QA-SKU-1"].vip_price == 350
-        stock = {i.product_id: i.quantity for i in db.scalars(select(ProductInventory))}
-        assert stock[products["QA-SKU-2"].id] == -3
+        stock = {(i.product_id, i.location): i.quantity for i in db.scalars(select(ProductInventory))}
+        assert stock[(products["QA-SKU-2"].id, "loc-qa")] == -3
+        assert stock[(products["QA-SKU-1"].id, "loc-qa-2")] == 3
         customers = {c.name: c for c in db.scalars(select(Customer))}
-        assert set(customers) == {"QA 會員甲", "QA 會員乙", "QA 會員丁", "QA 會員戊"}
-        assert customers["QA 會員丁"].email is None and customers["QA 會員戊"].email is None
+        assert set(customers) == {"QA 會員甲", "QA 會員乙"}  # 共用 email 的兩位都拒絕
         assert customers["QA 會員甲"].note is None
     engine.dispose()
 
     xlsx2 = _workbook(tmp_path / "neg.xlsx", products=[_product("QA-SKU-2")], stock=[("QA-SKU-2", 0, 4)])
     code, out, err, report = _run(
-        db_url, xlsx2, "--only", "products,stock", "--location", "loc-qa", "--negative-stock", "skip"
+        db_url, xlsx2, "--only", "products,stock", "--negative-stock", "skip"
     )
     assert code == 0, err
     assert "略過 1" in out
 
 
+def test_defects_default_to_default_store_return_location(tmp_path, db_url):
+    from src.models.system import StoreBranch
+
+    engine = create_engine(db_url)
+    with Session(engine) as db:
+        db.add(
+            StoreBranch(
+                name="QA 門市", is_default=True, inventory_location_id="loc-qa-2",
+                returned_inventory_location_id="loc-qa-2", preorder_inventory_location_id="loc-qa-2",
+            )
+        )
+        db.commit()
+    engine.dispose()
+    xlsx = _default_workbook(tmp_path)
+    code, out, err, _ = _run(db_url, xlsx, "--only", "products,defects")
+    assert code == 0, err
+    assert "瑕疵退貨點：QA 門市 (loc-qa-2)" in out
+    code, out, err, _ = _run(db_url, xlsx, "--only", "stock,defects", "--location", "loc-qa-2")
+    assert code == 2 and "must be different" in err
+
+
 def test_only_stock_needs_existing_products(tmp_path, db_url):
     xlsx = _default_workbook(tmp_path)
-    code, out, err, report = _run(db_url, xlsx, "--only", "stock", "--location", "loc-qa")
+    code, out, err, report = _run(db_url, xlsx, "--only", "stock")
     assert code == 0, err
     assert "[products]" not in out and "[customers]" not in out
     assert all(r["action"] == "reject" for r in _report(report))
@@ -354,13 +413,11 @@ def test_only_products_does_not_need_location(tmp_path, db_url):
     xlsx = _default_workbook(tmp_path)
     code, out, err, _ = _run(db_url, xlsx, "--only", "products,customers")
     assert code == 0, err
-    assert "[stock]" not in out
+    assert "[stock]" not in out and "[defects]" not in out
 
 
 def test_argument_errors(tmp_path, db_url):
     xlsx = _default_workbook(tmp_path)
-    code, _, err, _ = _run(db_url, xlsx)
-    assert code == 2 and "--location is required" in err
     code, _, err, _ = _run(db_url, xlsx, "--location", "nope")
     assert code == 2 and "Location not found" in err and "loc-qa" in err
     code, _, err, _ = _run(db_url, xlsx, "--only", "orders")
