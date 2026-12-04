@@ -13,7 +13,7 @@ from src.models.customer import Customer
 from src.models.product import Product
 from src.models.system import StoreBranch
 from src.schemas.customer import VipTier
-from src.services.checkout_service import CheckoutService, DailySummaryRow
+from src.services.checkout_service import CheckoutService, DailySummaryRow, _points_discount_for_line
 from src.services.csv_export import csv_response, format_taipei, iter_csv
 from src.services.customer_service import VIP_TIER_NAME_MAP, CustomerService
 from src.services.inventory_service import InventoryService, ensure_locations
@@ -194,9 +194,10 @@ def _payment_refs(payments) -> str:
 
 
 def _line_points(item) -> int:
+    """品項點數折抵金額：與結帳 API 相同，min(原價, 360) × 數量；扣完 360 後的手動改價不算在這裡。"""
     if not item.points_discount_applied:
         return 0
-    return (item.original_price - item.unit_price) * item.quantity
+    return _points_discount_for_line(item.original_price, item.quantity)
 
 
 def _restock_label(item) -> str:

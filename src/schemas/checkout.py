@@ -110,9 +110,9 @@ class CheckoutOrder(BaseModel):
     customer_phone: Optional[str] = Field(None, alias="customerPhone")
     items: List[CheckoutOrderItem]
     items_subtotal: int = Field(..., alias="itemsSubtotal")
-    # 折讓：手動改價且沒有點數旗標的列，Σ(原價 − 成交價) × 數量。
+    # 折讓：一般手動改價列算 (原價 − 成交單價) × 數量；點數折抵列只算扣完 360 後的差額，不含點數折抵本身。
     discount_amount: int = Field(..., alias="discountAmount")
-    # 點數折抵：有點數旗標的列，Σ(原價 − 成交價) × 數量。由各列計算，不另外存。
+    # 點數折抵：有點數旗標的列 Σ min(原價, 360) × 數量。由各列計算，不另外存。
     points_discount_amount: int = Field(..., alias="pointsDiscountAmount")
     shipping_fee: int = Field(..., alias="shippingFee")
     total_amount: int = Field(..., alias="totalAmount")

@@ -939,7 +939,7 @@ paths:
            - Compute `subtotal = unitPrice * quantity` for each line.
         3. **Order Total**:
            - `itemsSubtotal = sum(subtotals)`
-           - `discountAmount = sum((originalPrice - unitPrice) * quantity)`
+           - `discountAmount`：一般手動改價列算 `(originalPrice - unitPrice) * quantity`；點數折抵列只算扣完 360 後的差額，不含點數折抵本身。
            - Calculate final `totalAmount = itemsSubtotal + shippingFee`.
            - Validate `sum(payments.amount) == totalAmount` (or `payments >= totalAmount` with cash change).
         4. **Inventory**:
@@ -950,7 +950,7 @@ paths:
         6. **Receipt & Persistence**:
            - Persist `CheckoutOrder` and return `{ order }` with the calculated amounts. The client formats the slip.
            - `orderNumber` is `SO-YYYYMMDD-HHMMSS-####` in Asia/Taipei. `####` is the max suffix for that second, plus 1. There is no retry when two sales share a second.
-           - Points discount is already inside the line `unitPrice` (the frontend floors it at 0). The server stores only the line flag `pointsDiscountApplied` and never subtracts anything. A flagged line needs a bound member, `quantity == 1`, `unitPrice >= 0`, and at most one per product. A return of a flagged line inherits the flag.
+           - Points discount is already inside the line `unitPrice` (floored at 0). The server stores only the flag `pointsDiscountApplied`. A flagged line does not need a bound member, may have `quantity > 1`, must send `unitPrice >= 0`, and is at most one per product. Points amount is `min(originalPrice, 360) * quantity`; any further markdown on that line is stored in `discountAmount`. A return of a flagged line inherits the flag so the refund reverses points, not 折讓.
            - A positive line rejects `deleted: true` with `PRODUCT_NOT_FOUND`. A return may still use that product id.
            - On an idempotency unique conflict, catch it, re-select, and replay. Do not rely on a lookup before insert.
       parameters:
@@ -2596,7 +2596,7 @@ components:
           type: integer
         pointsDiscountApplied:
           type: boolean
-          description: 此列使用點數折抵（只存旗標，金額 = (originalPrice - unitPrice) × quantity）。退貨列沿用原列旗標。
+          description: 此列使用點數折抵（只存旗標，金額 = min(originalPrice, 360) × quantity；扣完點數後的手動改價記在訂單折讓）。退貨列沿用原列旗標。
         preorderPickup:
           type: boolean
           default: false
@@ -2680,10 +2680,10 @@ components:
           type: integer
         discountAmount:
           type: integer
-          description: 折讓 = Σ(originalPrice - unitPrice) × quantity，只算手動改價且沒有點數旗標的列。
+          description: 折讓：一般手動改價列算 (originalPrice − unitPrice) × quantity；點數折抵列只算扣完 360 後的差額，不含點數折抵本身。寫入時計算並存起來。
         pointsDiscountAmount:
           type: integer
-          description: 點數折抵 = Σ(originalPrice - unitPrice) × quantity，算有點數旗標的列的全部差額（即使也手動改價）。由明細計算，不另存。
+          description: 點數折抵 = 有點數旗標的列 Σ min(originalPrice, 360) × quantity。由明細計算，不另存。扣完 360 後若還有手動改價，差額記在 discountAmount。
         shippingFee:
           type: integer
         totalAmount:

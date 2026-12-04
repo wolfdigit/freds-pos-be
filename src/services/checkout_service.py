@@ -205,6 +205,15 @@ def _points_discount_amount(items) -> int:
     )
 
 
+def _points_discount_sql():
+    """SQL：min(original_price, 360) × quantity。SQLite 與 PostgreSQL 都可用 CASE，不用 LEAST。"""
+    capped = case(
+        (CheckoutOrderItem.original_price < POINTS_DISCOUNT_AMOUNT, CheckoutOrderItem.original_price),
+        else_=POINTS_DISCOUNT_AMOUNT,
+    )
+    return capped * CheckoutOrderItem.quantity
+
+
 def _to_item_schema(item: CheckoutOrderItem) -> CheckoutOrderItemSchema:
     return CheckoutOrderItemSchema(
         id=item.id,
@@ -601,8 +610,7 @@ class CheckoutService:
                             case(
                                 (
                                     CheckoutOrderItem.points_discount_applied.is_(True),
-                                    (CheckoutOrderItem.original_price - CheckoutOrderItem.unit_price)
-                                    * CheckoutOrderItem.quantity,
+                                    _points_discount_sql(),
                                 ),
                                 else_=0,
                             )
