@@ -17,10 +17,22 @@
   defects    瑕疵庫存（Defect_Log）。依貨號加總數量，「設定成」預設退貨點的庫存：預設門市綁定的
              退貨地點，找不到時用系統地點「退貨品」（可用 --defect-location 指定）。
   customers  會員（Customer_Master）。以正規化後的手機號碼為鍵：沒有就新增，有就更新姓名、
-             email、備註。沒有手機的列會被拒絕（新系統手機必填且不可重複）。
+             email、備註。沒有手機的會員依工作表順序填入不重複的假號 00000001、00000002…
+             （跳過資料庫已用的號碼），並在報告裡提醒；重跑時用「姓名完全相同」對回原本的假號。
              共用同一個 email 的會員全部拒絕並列在報告裡。會員等級（normal）與累計消費不會被改動。
+  orders     歷史結帳單（Transaction_Log）。一個 Order_Group_ID 一張單（空白時用 Order_ID），
+             單號沿用舊系統編號，重跑時已存在的單「不變」。渠道「官網」→ 官網門市（--online-store），
+             其他（門市、Wholesale-Pre）→ 預設門市。時間視為台北時間換成 UTC，營業日用台北日期。
+             付款方式：現金→現金、LinePay→LINE Pay、刷卡→信用卡、官網刷卡結帳→官網刷卡、
+             官網貨到付款／賣貨便→貨到付款、匯款(中信)→轉帳(中信)、匯款(聯邦)→轉帳(聯邦)；
+             同一張單依付款方式加總（含該列運費）。Unpaid、Cancelled、數量空白的品項略過；
+             待出貨（Shipping_Status = Pending）的單照樣匯入成完成單，備註寫「待出貨」。
+             備註有「(點數折抵)」且成交價 ≤ 原價 − 360 的品項標記點數折抵；其他低於建議價的品項記為
+             手動改價；高於建議價時原價改記為成交價。找不到的貨號建立隱藏（已刪除狀態）的佔位商品，
+             沒有貨號的品項記在佔位商品 LEGACY-NO-SKU。收銀員 id 固定 legacy-import，名稱用建檔人。
+             不扣庫存、不寫庫存異動、不改會員累計消費。
 
-尚未匯入：Transaction_Log（歷史結帳單，對應方式待確認）。不會匯入：PreOrder_Log（預購）、
+不會匯入：PreOrder_Log（預購）、
 Shipment_Log（進貨）、User_Master（帳號；登入帳號由 oauth_account 管理）、System_Config、點數。
 不會建立門市、庫存地點，也不會改門市商品清單（store_product / product_scope）。
 
@@ -28,7 +40,7 @@ Shipment_Log（進貨）、User_Master（帳號；登入帳號由 oauth_account 
 
 選項：
   FILE                        舊系統匯出的 .xlsx
-  --only products,stock       指定範圍（可重複、可用逗號分隔；預設 products,stock,defects,customers）
+  --only products,stock       指定範圍（可重複、可用逗號分隔；預設 products,stock,defects,customers,orders）
   --location ID或名稱          庫存要寫入的庫存地點（預設系統地點「公司總倉」）
   --defect-location ID或名稱   瑕疵庫存要寫入的地點（預設：預設門市的退貨地點）
   --negative-stock MODE       舊系統庫存為負數時：zero（預設，設為 0）、keep（照寫負數）、skip（不動）
@@ -39,6 +51,7 @@ Shipment_Log（進貨）、User_Master（帳號；登入帳號由 oauth_account 
   --operator NAME             寫進 created_by / 庫存異動操作人（預設「舊系統匯入」）
   --report PATH               逐列報告 CSV 路徑（預設 legacy_import_report_YYYYMMDD-HHMMSS.csv）
   --show-warnings             畫面上也逐列列出有提醒的列（預設只在 CSV）
+  --online-store NAME         渠道「官網」的訂單要記在哪個門市（預設「官網」）
   --allow-rejects             有被拒絕的列時仍寫入其他列
   --execute                   真正寫入（預設試跑）
 
@@ -94,14 +107,14 @@ from src.services.customer_service import canonicalize_phone  # noqa: E402
 from src.services.inventory_service import _write_movement  # noqa: E402
 from src.services.product_service import normalize_sku  # noqa: E402
 from src.services.store_product_import_service import _int, _text  # noqa: E402
+import legacy_import_orders as orders_mod  # noqa: E402
 
-ENTITIES = ["products", "stock", "defects", "customers"]
+ENTITIES = ["products", "stock", "defects", "customers", "orders"]
 NEGATIVE_MODES = ["zero", "keep", "skip"]
 VIP_COLUMNS = ["none", "Price_A_Std", "Price_A_Bulk", "Price_B"]
 DEFAULT_OPERATOR = "舊系統匯入"
 IMPORT_SOURCE_TYPE = "import"
 SKIPPED_SHEETS = {
-    "Transaction_Log": "歷史結帳單尚未匯入（對應方式待確認）",
     "PreOrder_Log": "預購不匯入",
     "Shipment_Log": "進貨紀錄不匯入（庫存以 Inventory_Snapshot 為準）",
     "User_Master": "帳號不匯入（登入帳號由 oauth_account 管理）",
@@ -164,6 +177,7 @@ class CustomerRow(RowMessages):
     action: str = "create"
     customer_id: Optional[str] = None
     diffs: List[str] = field(default_factory=list)
+    placeholder_phone: bool = False
 
 
 @dataclass
@@ -173,6 +187,7 @@ class LegacyData:
     stock: List[StockRow] = field(default_factory=list)
     defects: List[StockRow] = field(default_factory=list)
     customers: List[CustomerRow] = field(default_factory=list)
+    order_lines: list = field(default_factory=list)
     brand_list: List[str] = field(default_factory=list)
     other_sheets: Dict[str, int] = field(default_factory=dict)
     missing_sheets: List[str] = field(default_factory=list)
@@ -255,7 +270,7 @@ def read_workbook(
     wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
     try:
         data = LegacyData(file_name=path.name)
-        for sheet in ("Product_Master", "Inventory_Snapshot", "Defect_Log", "Customer_Master"):
+        for sheet in ("Product_Master", "Inventory_Snapshot", "Defect_Log", "Customer_Master", "Transaction_Log"):
             if sheet not in wb.sheetnames:
                 data.missing_sheets.append(sheet)
 
@@ -279,8 +294,12 @@ def read_workbook(
         if customers:
             data.customers = _read_customers(customers, customer_note)
 
+        orders = _sheet_rows(wb, "Transaction_Log")
+        if orders:
+            data.order_lines = orders_mod.read_orders(orders)
+
         for name in wb.sheetnames:
-            if name in ("Product_Master", "Inventory_Snapshot", "Defect_Log", "Customer_Master"):
+            if name in ("Product_Master", "Inventory_Snapshot", "Defect_Log", "Customer_Master", "Transaction_Log"):
                 continue
             rows = _sheet_rows(wb, name)
             data.other_sheets[name] = len(rows[1]) if rows else 0
@@ -474,8 +493,7 @@ def _read_customers(sheet, customer_note: bool) -> List[CustomerRow]:
 
         if not r.name:
             r.errors.append("姓名空白")
-        if not r.phone:
-            r.errors.append("沒有手機號碼（新系統手機必填且不可重複）")
+        r.placeholder_phone = not r.phone
         if r.email and not _EMAIL_RE.match(r.email):
             r.errors.append("email 格式不正確")
         for msg in (
@@ -489,6 +507,10 @@ def _read_customers(sheet, customer_note: bool) -> List[CustomerRow]:
 
     phones = Counter(r.phone for r in result if r.phone)
     emails = Counter(r.email for r in result if r.email)
+    nameless_phone = Counter(r.name for r in result if r.placeholder_phone and r.name)
+    for r in result:
+        if r.placeholder_phone and r.name and nameless_phone[r.name] > 1:
+            r.errors.append("手機空白且姓名在檔案中重複，無法辨識是哪一位")
     for r in result:
         if r.phone and phones[r.phone] > 1:
             r.errors.append("手機在檔案中重複")
@@ -511,9 +533,18 @@ class Plan:
     customers: List[CustomerRow]
     defects: List[StockRow] = field(default_factory=list)
     defect_location: Optional[InventoryLocation] = None
+    orders: list = field(default_factory=list)
+    order_lines: list = field(default_factory=list)
+    placeholders: Dict[str, str] = field(default_factory=dict)
 
     def rows_for(self, entity: str) -> list:
-        return {"products": self.products, "stock": self.stock, "defects": self.defects, "customers": self.customers}[entity]
+        return {
+            "products": self.products,
+            "stock": self.stock,
+            "defects": self.defects,
+            "customers": self.customers,
+            "orders": self.orders,
+        }[entity]
 
     def summary(self) -> Dict[str, Counter]:
         result: Dict[str, Counter] = {}
@@ -525,6 +556,8 @@ class Plan:
             result["defects"] = Counter(r.action for r in self.defects)
         if "customers" in self.entities:
             result["customers"] = Counter(r.action for r in self.customers)
+        if "orders" in self.entities:
+            result["orders"] = Counter(g.action for g in self.orders)
         return result
 
     def rejected(self) -> int:
@@ -566,6 +599,7 @@ def build_plan(
     negative_stock: str = "zero",
     vip_price_column: str = "none",
     defect_location: Optional[InventoryLocation] = None,
+    online_store: str = "官網",
 ) -> Plan:
     # 每次重新規劃都從讀檔結果複製，避免上一次規劃留下的狀態。
     import copy
@@ -593,7 +627,30 @@ def build_plan(
         _plan_stock(db, plan, existing, plan.defects, defect_location, "zero")
     if "customers" in entities:
         _plan_customers(db, plan)
+    if "orders" in entities:
+        _plan_orders(db, plan, data, online_store)
     return plan
+
+
+def _plan_orders(db: Session, plan: Plan, data: LegacyData, online_store: str) -> None:
+    import copy
+
+    lines = copy.deepcopy(data.order_lines)
+    importing_products = "products" in plan.entities
+    ok = {r.sku for r in plan.products if r.sku and r.action in ("create", "update", "unchanged")} if importing_products else set()
+    rejected = {r.sku for r in plan.products if r.sku and r.action == "reject"} if importing_products else set()
+    rejected -= ok
+    candidates = sorted({ln.customer for ln in lines if ln.customer})
+    names: Counter = Counter()
+    for chunk in _chunks(candidates):
+        names.update(db.scalars(select(Customer.name).where(Customer.name.in_(list(chunk)))).all())
+    if "customers" in plan.entities:
+        names.update(r.name for r in plan.customers if r.action == "create" and r.name)
+    ctx = orders_mod.resolve_stores(db, online_store)
+    plan.orders, plan.placeholders = orders_mod.plan_orders(
+        db, lines, ctx, product_skus_ok=ok, product_skus_rejected=rejected, customer_names=dict(names)
+    )
+    plan.order_lines = lines
 
 
 def _plan_products(db: Session, plan: Plan, existing: Dict[str, Product], brand_list: List[str]) -> None:
@@ -696,6 +753,13 @@ def _plan_stock(
         r.action = "unchanged" if target == r.old_qty else "set"
 
 
+PLACEHOLDER_PHONE_RE = re.compile(r"^0000\d{4}$")
+
+
+def _is_placeholder_phone(phone: Optional[str]) -> bool:
+    return bool(phone and PLACEHOLDER_PHONE_RE.match(phone))
+
+
 def _plan_customers(db: Session, plan: Plan) -> None:
     phones = sorted({r.phone for r in plan.customers if r.phone})  # type: ignore[type-var]
     emails = sorted({r.email for r in plan.customers if r.email})  # type: ignore[type-var]
@@ -708,11 +772,41 @@ def _plan_customers(db: Session, plan: Plan) -> None:
         for c in db.scalars(select(Customer).where(Customer.email.in_(list(chunk)))).all():
             if c.email:
                 by_email[c.email] = c
+    # 沒有手機的會員：之前匯入時填的假號 0000NNNN，重跑時用「姓名完全相同」對回去。
+    placeholder_by_name: Dict[str, List[Customer]] = defaultdict(list)
+    used_phones = set(phones)
+    for c in db.scalars(select(Customer).where(Customer.phone.like("0000____"))).all():
+        used_phones.add(c.phone)
+        if _is_placeholder_phone(c.phone):
+            placeholder_by_name[c.name].append(c)
+    next_number = 1
+
+    def _next_placeholder() -> str:
+        nonlocal next_number
+        while True:
+            candidate = f"{next_number:08d}"
+            next_number += 1
+            if candidate not in used_phones:
+                used_phones.add(candidate)
+                return candidate
 
     for r in plan.customers:
         if r.errors:
             r.action = "reject"
             continue
+        if r.placeholder_phone:
+            matches = placeholder_by_name.get(r.name or "", [])
+            if len(matches) > 1:
+                r.errors.append("資料庫裡有多位同名的假號會員，無法辨識")
+                r.action = "reject"
+                continue
+            if matches:
+                r.phone = matches[0].phone
+                r.warnings.append(f"手機空白，沿用既有假號 {r.phone}")
+                by_phone[r.phone] = matches[0]
+            else:
+                r.phone = _next_placeholder()
+                r.warnings.append(f"手機空白，已填入假號 {r.phone}")
         c = by_phone.get(r.phone or "")
         owner = by_email.get(r.email or "") if r.email else None
         if owner is not None and (c is None or owner.id != c.id):
@@ -818,6 +912,8 @@ def apply_plan(db: Session, plan: Plan, *, operator: str, file_name: str) -> Dic
                 c.updated_by = operator
                 written["customers_updated"] += 1
         db.flush()
+    if "orders" in plan.entities:
+        written.update(orders_mod.apply_orders(db, plan.orders, plan.placeholders, operator=operator))
     return dict(written)
 
 
@@ -907,9 +1003,21 @@ def report_rows(plan: Plan) -> List[List[str]]:
         for r in plan.defects:
             detail = "" if r.target is None else f"{r.old_qty} → {r.target}"
             add("Defect_Log", "defects", r, r.sku or "", detail)
+    if "orders" in plan.entities:
+        for g in plan.orders:
+            msgs = [f"錯誤：{m}" for m in g.errors] + [f"提醒：{m}" for m in g.warnings]
+            if g.action == "skip":
+                msgs = [f"略過：{m}" for m in g.skip_reasons]
+            detail = f"{len(g.included)} 列／金額 {g.total_amount}" + ("／待出貨" if g.pending else "")
+            rows.append(["Transaction_Log", str(g.row), "orders", g.order_number, g.action, detail, "；".join(msgs)])
+        for ln in plan.order_lines:
+            if ln.skip_reason:
+                rows.append(
+                    ["Transaction_Log", str(ln.row), "order_lines", ln.order_id or "", "skip", ln.skip_reason, ""]
+                )
     if "customers" in plan.entities:
         for r in plan.customers:
-            add("Customer_Master", "customers", r, _mask_phone(r.phone), ",".join(r.diffs))
+            add("Customer_Master", "customers", r, _row_key("customers", r), ",".join(r.diffs))
     return rows
 
 
@@ -935,12 +1043,17 @@ SHEET_OF = {
     "stock": "Inventory_Snapshot",
     "defects": "Defect_Log",
     "customers": "Customer_Master",
+    "orders": "Transaction_Log",
 }
-ENTITY_LABELS = {"products": "商品", "stock": "庫存", "defects": "瑕疵庫存", "customers": "會員"}
+ENTITY_LABELS = {"products": "商品", "stock": "庫存", "defects": "瑕疵庫存", "customers": "會員", "orders": "歷史結帳單"}
 
 
 def _row_key(entity: str, r) -> str:
+    if entity == "orders":
+        return r.order_number
     if entity == "customers":
+        if getattr(r, "placeholder_phone", False):
+            return f"(假號 {r.phone})" if r.phone else "(無手機)"
         return _mask_phone(r.phone) or "(無手機)"
     return r.sku or "(無貨號)"
 
@@ -959,6 +1072,11 @@ def format_summary(
     lines.append(f"==== {title} ====")
     for entity, counts in plan.summary().items():
         rows = plan.rows_for(entity)
+        if entity == "orders":
+            lines.extend(orders_mod.summarize_orders(plan.orders, plan.order_lines))
+            if plan.placeholders:
+                lines.append(f"    會新增隱藏的佔位商品 {len(plan.placeholders)} 個")
+            continue
         parts = [f"{ACTION_LABELS.get(a, a)} {counts[a]}" for a in ACTION_LABELS if counts.get(a)]
         lines.append(f"[{entity}] {ENTITY_LABELS[entity]} {len(rows)} 列：" + ("、".join(parts) or "無資料"))
         if entity in ("stock", "defects"):
@@ -984,7 +1102,9 @@ def format_summary(
         for entity, r in failed:
             msgs = [f"錯誤：{m}" for m in r.errors] + [f"提醒：{m}" for m in r.warnings]
             lines.append(f"  {SHEET_OF[entity]} 第 {r.row} 列 {_row_key(entity, r)}：" + "；".join(msgs))
-    warned = [(e, r) for e in plan.summary() for r in plan.rows_for(e) if r.action != "reject" and r.warnings]
+    warned = [
+        (e, r) for e in plan.summary() for r in plan.rows_for(e) if r.action not in ("reject", "skip") and r.warnings
+    ]
     if warned:
         lines.append("")
         if show_warnings:
@@ -1008,6 +1128,7 @@ def _generic(msg: str) -> str:
     msg = re.sub(r"Current_Stock .*", "Current_Stock ≠ Total_In − Total_Out", msg)
     msg = re.sub(r"與 .* 只差大小寫或符號", "與其他品牌只差大小寫或符號", msg) if msg.startswith("品牌與") else msg
     msg = re.sub(r"與檔案中的貨號 .* 只差", "與檔案中其他貨號只差", msg)
+    msg = re.sub(r"假號 \d+", "假號 0000NNNN", msg)
     msg = re.sub(r"與資料庫商品 .* 只差", "與資料庫商品只差", msg)
     return msg
 
@@ -1034,6 +1155,7 @@ def main(
     parser.add_argument("--location", default=None, help="inventory location id or name for stock (default: 公司總倉 system location)")
     parser.add_argument("--defect-location", default=None, help="location for Defect_Log stock (default: default store's return location)")
     parser.add_argument("--show-warnings", action="store_true")
+    parser.add_argument("--online-store", default="官網", help="store for 官網 channel orders (default: 官網)")
     parser.add_argument("--negative-stock", choices=NEGATIVE_MODES, default="zero")
     parser.add_argument("--vip-price-column", choices=VIP_COLUMNS, default="none")
     parser.add_argument("--default-brand", default="無")
@@ -1071,8 +1193,10 @@ def main(
         default_barcode=(args.default_barcode or "").strip() or "00000000",
         customer_note=args.customer_note,
     )
-    if not args.only and "Defect_Log" in data.missing_sheets:
-        entities = [e for e in entities if e != "defects"]  # 沒有瑕疵表時預設略過，不算錯誤
+    if not args.only:
+        # 沒有瑕疵表或交易紀錄表時預設略過，不算錯誤。
+        optional = {"defects": "Defect_Log", "orders": "Transaction_Log"}
+        entities = [e for e in entities if not (e in optional and optional[e] in data.missing_sheets)]
     missing = [SHEET_OF[e] for e in entities if SHEET_OF[e] in data.missing_sheets]
     if missing:
         print("Missing sheet(s): " + ", ".join(missing), file=stderr)
@@ -1112,6 +1236,7 @@ def main(
                 defect_location=defect_location,
                 negative_stock=args.negative_stock,
                 vip_price_column=args.vip_price_column,
+                online_store=args.online_store,
             )
             plan = build_plan(db, data, entities, **kwargs)
             for loc in (location, defect_location):
