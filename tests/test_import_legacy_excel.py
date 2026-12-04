@@ -553,11 +553,16 @@ def test_orders_import_mapping_and_idempotency(tmp_path, db_url):
     assert "品項 10 列：匯入 6、略過 4" in out
     assert "匯入差額 0" in out
     assert "會新增隱藏的佔位商品 2 個" in out
+    assert "手動改價品項 3（減價 1、加價 2）" in out
+    assert "折讓：減價 50、加價（負折讓）-700、淨額 -650" in out
     rows = [r for r in _report(report) if r["entity"] == "orders"]
+    by_key = {r["key"]: r for r in rows}
     assert {r["key"]: r["action"] for r in rows} == {
         "PAY-20260301-0001": "create", "PAY-20260301-0002": "create", "PAY-20260301-0003": "skip",
         "Pre-20260301-001": "skip", "PAY-20260301-0004": "create", "TR-20260301-001": "skip",
     }
+    assert "記為手動改價（加價）" in by_key["PAY-20260301-0002"]["messages"]
+    assert "記為手動改價（加價）" in by_key["PAY-20260301-0004"]["messages"]
 
     code, out, err, _ = _run(db_url, xlsx, *ORDER_ARGS, "--execute", stdin_text=_target(db_url) + "\n")
     assert code == 0, err
@@ -581,19 +586,37 @@ def test_orders_import_mapping_and_idempotency(tmp_path, db_url):
         pays = {x.type: (x.name, x.amount) for x in db.scalars(select(CheckoutPayment).where(CheckoutPayment.order_id == o1.id))}
         assert pays == {"cash": ("現金", 1000), "line_pay": ("LINE Pay", 455)}
 
-        assert (o2.branch_name, o2.note, o2.total_amount) == ("官網", "待出貨", 700)
+        assert (o2.branch_name, o2.note, o2.total_amount, o2.discount_amount) == ("官網", "待出貨", 700, -600)
         assert o2.business_date.isoformat() == "2026-03-01"
         assert o2.created_at.replace(tzinfo=timezone.utc) == datetime(2026, 2, 28, 17, 0, tzinfo=timezone.utc)
         cust = db.scalar(select(Customer).where(Customer.name == "QA 會員丙"))
         assert (o2.customer_id, o2.customer_phone) == (cust.id, "00000001")
         items2 = {i.sku: i for i in db.scalars(select(CheckoutOrderItem).where(CheckoutOrderItem.order_id == o2.id))}
-        assert items2["QA-SKU-1"].original_price == 600 and not items2["QA-SKU-1"].is_manual_price
+        up = items2["QA-SKU-1"]
+        assert (up.is_manual_price, up.price_diff_reason, up.original_price, up.unit_price) == (True, "加價", 0, 600)
         assert set(items2) == {"QA-SKU-1", "LEGACY-NO-SKU"}
         pays2 = {x.type: x.amount for x in db.scalars(select(CheckoutPayment).where(CheckoutPayment.order_id == o2.id))}
         assert pays2 == {"credit_card_online": 600, "cod": 100}
 
-        assert o4.total_amount == 600 and o4.customer_id is not None
+        assert o4.total_amount == 600 and o4.customer_id is not None and o4.discount_amount == -100
+        up4 = db.scalar(select(CheckoutOrderItem).where(CheckoutOrderItem.order_id == o4.id))
+        assert (up4.is_manual_price, up4.price_diff_reason, up4.original_price, up4.unit_price) == (True, "加價", 500, 600)
         assert {x.type for x in db.scalars(select(CheckoutPayment).where(CheckoutPayment.order_id == o4.id))} == {"bank_transfer_ctbc"}
+
+        # 日報表與匯出 CSV 的折讓欄會帶入負數（加價），營業額仍等於毛銷售額 − 折讓 − 點數折抵 + 運費。
+        from src.services.checkout_service import CheckoutService
+        from src.services.csv_exports import DAILY_COLUMNS, _daily_row
+
+        empty = dict(customer_id=None, order_number=None, product_id=None, keyword=None, product_keyword=None,
+                     start_date=None, end_date=None, min_amount=None, max_amount=None, status=None)
+        day = next(r for r in CheckoutService(db).daily_summary_rows(**empty) if r.day.isoformat() == "2026-03-01")
+        assert (day.revenue, day.discount, day.gross, day.points, day.shipping) == (2755, -650, 2400, 360, 65)
+        assert day.revenue == day.gross - day.discount - day.points + day.shipping
+        daily_row = _daily_row(day)
+        assert daily_row[DAILY_COLUMNS.index("折讓")] == -650
+        assert daily_row[DAILY_COLUMNS.index("營業額")] == 2755
+        assert daily_row[DAILY_COLUMNS.index("毛銷售額(改價前)")] == 2400
+        assert daily_row[DAILY_COLUMNS.index("點數折抵")] == 360
 
         placeholders = {p.sku: p for p in db.scalars(select(Product).where(Product.status == "deleted"))}
         assert set(placeholders) == {"QA-UNKNOWN", "LEGACY-NO-SKU"}

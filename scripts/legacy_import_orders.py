@@ -402,9 +402,12 @@ def _plan_line(ln: OrderLine, known_skus: set, rejected_skus: set, placeholders:
             ln.price_reason = ln.note
             ln.warnings.append(f"點數折抵金額不是 {POINTS_DISCOUNT_AMOUNT}，改記為手動改價")
     elif unit > orig:
-        # 折讓不記負數：原價改記為成交價。
-        ln.original_price = unit
-        ln.warnings.append("成交價高於建議價，原價改記為成交價" if orig else "建議價為 0，原價改記為成交價")
+        # 與現場結帳加價相同：原價維持建議價，成交價較高，折讓為負。
+        ln.manual = True
+        ln.price_reason = ln.note or "加價"
+        ln.warnings.append(
+            "成交價高於建議價，記為手動改價（加價）" if orig else "建議價為 0，記為手動改價（加價）"
+        )
     elif unit < orig:
         ln.manual = True
         ln.price_reason = ln.note or "舊系統議價"
@@ -547,14 +550,26 @@ def summarize_orders(groups: List[OrderGroup], lines: List[OrderLine]) -> List[s
     )
     for reason, n in line_skip.most_common():
         out.append(f"    品項略過 {n:>5}  {reason}")
-    out.append(f"    點數折抵品項 {sum(1 for ln in imported_lines if ln.points)}、手動改價品項 {sum(1 for ln in imported_lines if ln.manual)}")
+    manuals = [ln for ln in imported_lines if ln.manual]
+    markups = [ln for ln in manuals if ln.unit_price > ln.original_price]
+    markdowns = [ln for ln in manuals if ln.unit_price < ln.original_price]
+    out.append(
+        f"    點數折抵品項 {sum(1 for ln in imported_lines if ln.points)}、"
+        f"手動改價品項 {len(manuals)}（減價 {len(markdowns)}、加價 {len(markups)}）"
+    )
     src_all = sum(ln.revenue + ln.shipping for ln in lines)
     src_skipped = sum(ln.revenue + ln.shipping for ln in lines if ln.skip_reason)
     src_rejected = sum(g.source_amount for g in groups if g.action == "reject")
     total = sum(g.total_amount for g in ok)
     src_ok = sum(g.source_amount for g in ok)
+    markup_discount = sum((ln.original_price - ln.unit_price) * ln.quantity for ln in markups)
+    markdown_discount = sum((ln.original_price - ln.unit_price) * ln.quantity for ln in markdowns)
+    net_discount = sum(g.discount_amount for g in ok)
     out.append(
         f"    金額：匯入合計 {total}（商品 {sum(g.items_subtotal for g in ok)} + 運費 {sum(g.shipping_fee for g in ok)}）"
+    )
+    out.append(
+        f"    折讓：減價 {markdown_discount}、加價（負折讓）{markup_discount}、淨額 {net_discount}"
     )
     out.append(
         f"    舊系統營收欄＋運費：全部 {src_all}＝匯入列 {src_ok}＋略過列 {src_skipped}＋被拒絕 {src_rejected}"
