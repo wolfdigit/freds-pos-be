@@ -399,6 +399,7 @@ def export_products(
     in_inventory_only: bool,
     stock: Optional[StockFilters],
     all_products: bool,
+    product_status: str = "active",
 ):
     service = ProductService(db)
     context_store = service.context_store_name(login_store, store_name)
@@ -411,6 +412,7 @@ def export_products(
         stock=stock if stock is not None and stock != StockFilters() else None,
         store_name=context_store,
         all_products=all_products,
+        product_status=product_status,
     )
     # Validate filters (unknown store / location) before the first byte.
     service.search_page(**filters, page=1, page_size=1)
