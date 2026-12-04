@@ -22,8 +22,8 @@ Money fields are integers (TWD). Timestamps are ISO 8601 UTC.
 | `customerPhone` | string \| null | Snapshot. Null when the member has no phone. |
 | `items` | `CheckoutOrderItem[]` | At least one |
 | `itemsSubtotal` | integer | Sum of line `subtotal` |
-| `discountAmount` | integer | Sum of `(originalPrice - unitPrice) * quantity` across manual-price lines **without** `pointsDiscountApplied` (折讓). Stored. May be negative on a return. |
-| `pointsDiscountAmount` | integer | 點數折抵: `Σ (originalPrice - unitPrice) * quantity` across lines with `pointsDiscountApplied` — the whole gap, even when the line was also priced by hand. Computed on read, not stored. Negative on a return of a redeemed line. Not subtracted again from `totalAmount`. `itemsSubtotal = Σ originalPrice × quantity − discountAmount − pointsDiscountAmount`. |
+| `discountAmount` | integer | 折讓. Manual-price lines without the points flag: `(originalPrice - unitPrice) * quantity`. Flagged lines only include any further markdown after `min(originalPrice, 360)` is applied. Stored. May be negative on a return. |
+| `pointsDiscountAmount` | integer | 點數折抵: `Σ min(originalPrice, 360) * quantity` across lines with `pointsDiscountApplied`. Computed on read, not stored. Negative on a return of a redeemed line. Not subtracted again from `totalAmount`. `itemsSubtotal = Σ originalPrice × quantity − discountAmount − pointsDiscountAmount`. |
 | `shippingFee` | integer | ≥ 0. Copied from the request. |
 | `totalAmount` | integer | Sum of line `subtotal` + shipping. Points are not subtracted again, and this total is not floored for points. A ticket may mix sale lines and return lines, so the total may be negative. |
 | `payments` | `PaymentTender[]` | At least one |
