@@ -1,4 +1,4 @@
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, Path, Query, status
 from sqlalchemy import select
@@ -50,6 +50,11 @@ def search_products(
             "loginStore* fields, soldInLoginStore and loginStoreQuantityMin/Max. Unknown store = 404 STORE_NOT_FOUND"
         ),
     ),
+    status_filter: Literal["active", "deleted", "all"] = Query(
+        "active",
+        alias="status",
+        description="active = listed (default), deleted = delisted (已下架), all = both",
+    ),
     page: int = Query(1, ge=1, description="1-based page"),
     pageSize: int = Query(
         DEFAULT_PRODUCT_PAGE_SIZE,
@@ -92,6 +97,7 @@ def search_products(
         stock=stock if stock != StockFilters() else None,
         store_name=context_store,
         all_products=allProducts,
+        product_status=status_filter,
     )
     return service.search_page(
         page=page,
@@ -119,6 +125,7 @@ def export_product_inventory(
     totalInventoryMax: Optional[int] = Query(None),
     allProducts: bool = Query(False),
     storeName: Optional[str] = Query(None),
+    status_filter: Literal["active", "deleted", "all"] = Query("active", alias="status"),
     db: Session = Depends(get_db),
     user=Depends(require_business_user),
 ):
@@ -143,6 +150,7 @@ def export_product_inventory(
         in_inventory_only=inInventoryOnly,
         stock=stock,
         all_products=allProducts,
+        product_status=status_filter,
     )
 
 
