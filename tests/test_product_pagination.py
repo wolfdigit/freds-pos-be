@@ -71,7 +71,7 @@ def test_pages_cover_every_match_once_in_sku_order(client, google_jwks):
 def test_filters_apply_before_paging_and_total_counts_matches(client, google_jwks):
     headers, shelf = _setup(client, google_jwks)
     locations = client.get("/api/v1/inventory/locations", headers=headers).json()
-    warehouse = next(row["id"] for row in locations if row["name"] == "後方倉庫")
+    warehouse = next(row["id"] for row in locations if row["name"] == "公司總倉")
     on_shelf = _create(client, headers, "TOY-1", brand="AutoArt", name="Ferrari")
     in_warehouse = _create(client, headers, "TOY-2", brand="AutoArt", name="Ferrari F40")
     negative = _create(client, headers, "TOY-3", brand="AutoArt", name="Ferrari 250")

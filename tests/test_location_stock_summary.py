@@ -11,8 +11,8 @@ def test_summary_lists_every_location_with_signed_totals(client, google_jwks):
     login = _login(client, google_jwks)
     _select(client, login["token"], "奇可門市")
     headers = _auth(login["token"])
+    warehouse = client.post("/api/v1/inventory/locations", json={"name": "後方倉庫"}, headers=headers).json()["id"]
     locations = client.get("/api/v1/inventory/locations", headers=headers).json()
-    warehouse = next(row["id"] for row in locations if row["name"] == "後方倉庫")
     company = next(row["id"] for row in locations if row["name"] == "公司總倉")
 
     a = _create(client, headers, "SUM-A")
@@ -45,10 +45,10 @@ def test_summary_lists_every_location_with_signed_totals(client, google_jwks):
     assert body[company]["totalQuantity"] == 0
     assert body[company]["productCount"] == 0
     assert body[company]["hasNonZeroStock"] is True
-    empty = next(row for row in locations if row["name"] == "調度暫存")["id"]
+    empty = next(row for row in locations if row["name"] == "預購保留")["id"]
     assert body[empty] == {
         "locationId": empty,
-        "locationName": "調度暫存",
+        "locationName": "預購保留",
         "totalQuantity": 0,
         "productCount": 0,
         "hasNonZeroStock": False,
