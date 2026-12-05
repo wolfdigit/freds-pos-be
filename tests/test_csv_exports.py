@@ -686,3 +686,127 @@ def test_store_product_export_round_trips_through_import(client, google_jwks):
     assert refreshed["listPrice"] == 777
     assert _stock_qty(ids["A"], popup_shelf) == 4
     assert client.get("/api/v1/system/stores/沒有這間/products/export", headers=staff).status_code == 404
+
+
+def test_csv_points_discount_matches_checkout_split(client, google_jwks):
+    """每日報表與訂單 CSV 的點數折抵與結帳 API 相同：min(原價, 360)×數量；多出來的手動改價留在折讓。"""
+    headers, _shelf, _token = _ready(client, google_jwks)
+
+    def priced(sku: str, list_price: int) -> str:
+        response = client.post(
+            "/api/v1/products",
+            json={"sku": sku, "barcode": sku, "brand": "Brand", "name": sku, "listPrice": list_price},
+            headers=headers,
+        )
+        assert response.status_code == 201, response.text
+        return response.json()["id"]
+
+    def checkout(items, amount: int, payments=None):
+        response = client.post(
+            "/api/v1/checkout/orders",
+            json={
+                "items": items,
+                "shippingFee": 0,
+                "payments": payments or [{"type": "cash", "name": "現金" if amount >= 0 else "現金退款", "amount": amount}],
+            },
+            headers=headers,
+        )
+        assert response.status_code == 201, response.text
+        return response.json()["order"]
+
+    extra = priced("SKU-PTS-EXTRA", 400)
+    qty2 = priced("SKU-PTS-QTY2", 500)
+    cheap = priced("SKU-PTS-CHEAP", 200)
+    ret_src = priced("SKU-PTS-RET", 500)
+
+    markdown = checkout(
+        [{"productId": extra, "quantity": 1, "unitPrice": 0, "isManualPrice": True, "pointsDiscountApplied": True}],
+        0,
+    )
+    assert markdown["pointsDiscountAmount"] == 360
+    assert markdown["discountAmount"] == 40
+
+    doubled = checkout(
+        [{"productId": qty2, "quantity": 2, "unitPrice": 140, "pointsDiscountApplied": True}],
+        280,
+    )
+    assert doubled["pointsDiscountAmount"] == 720
+    assert doubled["discountAmount"] == 0
+
+    under = checkout(
+        [{"productId": cheap, "quantity": 1, "unitPrice": 0, "pointsDiscountApplied": True}],
+        0,
+    )
+    assert under["pointsDiscountAmount"] == 200
+    assert under["discountAmount"] == 0
+
+    sale = checkout(
+        [{"productId": ret_src, "quantity": 1, "unitPrice": 140, "pointsDiscountApplied": True}],
+        140,
+    )
+    refund = checkout(
+        [{
+            "productId": ret_src,
+            "quantity": -1,
+            "originalOrderId": sale["id"],
+            "originalOrderItemId": sale["items"][0]["id"],
+        }],
+        -140,
+    )
+    assert refund["pointsDiscountAmount"] == -360
+    assert refund["discountAmount"] == 0
+    assert refund["items"][0]["pointsDiscountApplied"] is True
+
+    today = datetime.now(TAIPEI).date().isoformat()
+    export_params = {"businessDate": today, "storeName": "奇可門市"}
+
+    order_table = _rows(client.get("/api/v1/checkout/orders/export", params=export_params, headers=headers))
+    order_cols = _index(order_table[0])
+
+    def line_for(sku: str) -> list[str]:
+        rows = [row for row in order_table[1:] if row[order_cols["SKU"]] == sku]
+        assert len(rows) == 1, sku
+        return rows[0]
+
+    extra_row = line_for("SKU-PTS-EXTRA")
+    assert extra_row[order_cols["品項點數折抵金額"]] == "360"
+    assert extra_row[order_cols["點數折抵總額"]] == "360"
+    assert extra_row[order_cols["手動改價折讓"]] == "40"
+    assert extra_row[order_cols["是否點數折抵"]] == "是"
+
+    qty_row = line_for("SKU-PTS-QTY2")
+    assert qty_row[order_cols["品項點數折抵金額"]] == "720"
+    assert qty_row[order_cols["點數折抵總額"]] == "720"
+    assert qty_row[order_cols["手動改價折讓"]] == "0"
+    assert qty_row[order_cols["數量"]] == "2"
+
+    cheap_row = line_for("SKU-PTS-CHEAP")
+    assert cheap_row[order_cols["品項點數折抵金額"]] == "200"
+    assert cheap_row[order_cols["點數折抵總額"]] == "200"
+    assert cheap_row[order_cols["手動改價折讓"]] == "0"
+
+    # 同一 SKU 有銷售列與退貨列
+    ret_rows = [row for row in order_table[1:] if row[order_cols["SKU"]] == "SKU-PTS-RET"]
+    assert len(ret_rows) == 2
+    returned = next(row for row in ret_rows if row[order_cols["是否退貨列"]] == "是")
+    sold = next(row for row in ret_rows if row[order_cols["是否退貨列"]] == "否")
+    assert sold[order_cols["品項點數折抵金額"]] == "360"
+    assert sold[order_cols["點數折抵總額"]] == "360"
+    assert returned[order_cols["品項點數折抵金額"]] == "-360"
+    assert returned[order_cols["點數折抵總額"]] == "-360"
+    assert returned[order_cols["手動改價折讓"]] == "0"
+    assert returned[order_cols["是否點數折抵"]] == "是"
+    assert returned[order_cols["數量"]] == "-1"
+
+    daily = _rows(client.get("/api/v1/checkout/reports/daily/export", params=export_params, headers=headers))
+    daily_cols = _index(daily[0])
+    assert len(daily) == 2
+    row = daily[1]
+    # 折讓只留下 400→0 那 40 元，不與點數折抵重複計算。
+    # 點數：360（改價列）+ 720（兩件）+ 200（低於 360）+ 360（退貨原單）− 360（退貨）= 1280。
+    # 營業額：0 + 280 + 0 + 140 − 140 = 280。
+    assert row[daily_cols["折讓"]] == "40"
+    assert row[daily_cols["點數折抵"]] == "1280"
+    assert row[daily_cols["營業額"]] == "280"
+    assert row[daily_cols["訂單數"]] == "5"
+    assert row[daily_cols["退貨件數"]] == "1"
