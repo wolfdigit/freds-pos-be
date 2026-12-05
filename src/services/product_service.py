@@ -441,8 +441,13 @@ class ProductService:
         stock: Optional[StockFilters] = None,
         store_name: Optional[str] = None,
         scope_store: Optional[str] = None,
+        product_status: str = "active",
     ):
-        stmt = select(Product).where(Product.status != "deleted")
+        stmt = select(Product)
+        if product_status == "deleted":
+            stmt = stmt.where(Product.status == "deleted")
+        elif product_status != "all":
+            stmt = stmt.where(Product.status != "deleted")
         if stock is not None:
             stmt = self._apply_stock_filters(stmt, stock, store_name)
 
@@ -503,6 +508,7 @@ class ProductService:
 
     # 依條件搜尋一頁商品，並附上符合條件的總筆數。
     # all_products: 看全部商品，不套登入門市的商品清單（任何業務帳號都可以）。
+    # product_status: active（預設，只看上架）、deleted（只看已下架）、all（全部）。
     # 排序 sku ASC、id ASC，翻頁時順序固定。
     def search_page(
         self,
@@ -517,6 +523,7 @@ class ProductService:
         stock: Optional[StockFilters] = None,
         store_name: Optional[str] = None,
         all_products: bool = False,
+        product_status: str = "active",
     ) -> ProductPage:
         filtered = self._filtered(
             keyword=keyword,
@@ -527,6 +534,7 @@ class ProductService:
             stock=stock,
             store_name=store_name,
             scope_store=None if all_products else self._list_scope_store(store_name),
+            product_status=product_status,
         )
         total = self.db.scalar(select(func.count()).select_from(filtered.subquery())) or 0
         stmt = (
