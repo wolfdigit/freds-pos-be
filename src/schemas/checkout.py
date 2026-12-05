@@ -1,3 +1,4 @@
+from datetime import date
 from enum import Enum
 from typing import List, Optional
 
@@ -200,3 +201,36 @@ class CheckoutOrderSearchResponse(BaseModel):
     page: int
     page_size: int = Field(..., alias="pageSize")
     total: int
+
+
+class DailyReportPaymentStat(BaseModel):
+    """One tender type in the daily report summary."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    type: str
+    label: str
+    count: int
+    total_amount: int = Field(..., alias="totalAmount")
+    percentage: float
+
+
+class DailyReportResponse(BaseModel):
+    """GET /checkout/reports/daily：當日加總，不含訂單明細（明細走分頁的 GET /checkout/orders）。"""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    date: date
+    store_label: str = Field(..., alias="storeLabel")
+    total_cash_amount: int = Field(..., alias="totalCashAmount")
+    cash_inflow: int = Field(..., alias="cashInflow")
+    cash_outflow: int = Field(..., alias="cashOutflow")
+    total_returned_quantity: int = Field(..., alias="totalReturnedQuantity")
+    total_return_orders_count: int = Field(..., alias="totalReturnOrdersCount")
+    total_refund_amount: int = Field(..., alias="totalRefundAmount")
+    total_orders_count: int = Field(..., alias="totalOrdersCount")
+    total_revenue: int = Field(..., alias="totalRevenue")
+    total_sold_quantity: int = Field(..., alias="totalSoldQuantity")
+    total_discount_amount: int = Field(..., alias="totalDiscountAmount")
+    total_points_discount_amount: int = Field(..., alias="totalPointsDiscountAmount")
+    payment_stats: List[DailyReportPaymentStat] = Field(..., alias="paymentStats")

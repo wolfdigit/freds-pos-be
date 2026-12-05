@@ -11,6 +11,7 @@ from src.schemas.checkout import (
     CheckoutOrderSearchResponse,
     CheckoutReceipt,
     CreateOrderRequest,
+    DailyReportResponse,
     OrderStatus,
     UpdateOrderPaymentsRequest,
 )
@@ -83,6 +84,10 @@ def search_checkout_orders(
         None,
         description="Only orders checked out at this store (branchId). Blank = all stores. Unknown store = 404 STORE_NOT_FOUND",
     ),
+    paymentMethod: Optional[PaymentMethodQuery] = Query(
+        None,
+        description="Only orders that include this tender. Same meaning as the daily report payment filter.",
+    ),
     page: int = Query(1, ge=1),
     pageSize: int = Query(20, ge=1, le=100),
     db: Session = Depends(get_db),
@@ -104,6 +109,7 @@ def search_checkout_orders(
         page_size=pageSize,
         store_name=storeName,
         business_date=businessDate,
+        payment_method=paymentMethod.value if paymentMethod is not None else None,
     )
 
 
@@ -139,6 +145,54 @@ def export_checkout_orders(
     return export_orders(
         db,
         detail=detail,
+        customer_id=customerId,
+        order_number=orderNumber,
+        product_id=productId,
+        keyword=keyword,
+        product_keyword=productKeyword,
+        start_date=startDate,
+        end_date=endDate,
+        business_date=businessDate,
+        min_amount=minAmount,
+        max_amount=maxAmount,
+        status=status_value,
+        store_name=storeName,
+    )
+
+
+@router.get(
+    "/reports/daily",
+    response_model=DailyReportResponse,
+    response_model_by_alias=True,
+    summary="Daily report totals for one Taipei business day",
+)
+def get_daily_report(
+    customerId: Optional[str] = Query(None),
+    orderNumber: Optional[str] = Query(None),
+    productId: Optional[str] = Query(None),
+    keyword: Optional[str] = Query(None),
+    productKeyword: Optional[str] = Query(None),
+    startDate: Optional[datetime] = Query(None),
+    endDate: Optional[datetime] = Query(None),
+    businessDate: date = Query(
+        ...,
+        description="Taipei business day (YYYY-MM-DD). Required. Same day bounds as GET /checkout/orders.",
+    ),
+    minAmount: Optional[int] = Query(None),
+    maxAmount: Optional[int] = Query(None),
+    status_filter: Optional[OrderStatusQuery] = Query(None, alias="status"),
+    storeName: Optional[str] = Query(None),
+    paymentMethod: Optional[PaymentMethodQuery] = Query(
+        None,
+        description="Same filter as the reports page. Revenue, order count, sold quantity, discounts and payment totals use orders with this tender; returns and cash stay whole-day.",
+    ),
+    db: Session = Depends(get_db),
+    _user=Depends(require_business_user),
+) -> DailyReportResponse:
+    """SQL 加總的當日報表。訂單明細請用 GET /checkout/orders?businessDate=&page=&pageSize=。"""
+    status_value = status_filter.value if status_filter is not None else None
+    return CheckoutService(db).daily_report(
+        payment_method=paymentMethod.value if paymentMethod is not None else None,
         customer_id=customerId,
         order_number=orderNumber,
         product_id=productId,

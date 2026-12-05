@@ -29,6 +29,8 @@ from src.schemas.checkout import (
     CheckoutOrderItem as CheckoutOrderItemSchema,
     CheckoutOrderSearchResponse,
     CheckoutReceipt,
+    DailyReportPaymentStat,
+    DailyReportResponse,
     CreateOrderItem,
     CreateOrderRequest,
     OrderStatus,
@@ -131,6 +133,60 @@ def payment_name(payment_type: str, amount: int) -> str:
     """跟結帳畫面相同：退款（負數）加「退款」字尾。"""
     label = PAYMENT_METHOD_LABELS[payment_type]
     return f"{label}退款" if amount < 0 else label
+
+
+def _with_payment_method(stmt, payment_method: Optional[str]):
+    pay = (payment_method or "").strip()
+    if not pay or pay == "all":
+        return stmt
+    return stmt.where(
+        exists(
+            select(CheckoutPayment.id).where(
+                CheckoutPayment.order_id == CheckoutOrder.id,
+                CheckoutPayment.type == pay,
+            )
+        )
+    )
+
+
+def _to_daily_report(row: "DailySummaryRow", counts: dict, payment_method: Optional[str]) -> DailyReportResponse:
+    pay = (payment_method or "").strip()
+    amounts = row.payments or {}
+    positive = sum(max(0, int(amount or 0)) for amount in amounts.values())
+    stats: List[DailyReportPaymentStat] = []
+    for ptype, label in PAYMENT_METHOD_LABELS.items():
+        if pay and pay != "all" and ptype != pay:
+            continue
+        amount = int(amounts.get(ptype, 0) or 0)
+        count = int(counts.get(ptype, 0) or 0)
+        if count == 0 and amount == 0:
+            continue
+        percentage = (max(0, amount) / positive * 100) if positive > 0 else 0.0
+        stats.append(
+            DailyReportPaymentStat(
+                type=ptype,
+                label=label,
+                count=count,
+                totalAmount=amount,
+                percentage=percentage,
+            )
+        )
+    return DailyReportResponse(
+        date=row.day,
+        storeLabel=row.store_label,
+        totalCashAmount=row.cash_net,
+        cashInflow=row.cash_in,
+        cashOutflow=row.cash_out,
+        totalReturnedQuantity=row.returned_qty,
+        totalReturnOrdersCount=row.return_orders,
+        totalRefundAmount=row.refund_amount,
+        totalOrdersCount=row.orders,
+        totalRevenue=row.revenue,
+        totalSoldQuantity=row.sold_qty,
+        totalDiscountAmount=row.discount,
+        totalPointsDiscountAmount=row.points,
+        paymentStats=stats,
+    )
 
 
 @dataclass
@@ -509,6 +565,7 @@ class CheckoutService:
         page_size: int,
         store_name: Optional[str] = None,
         business_date: Optional[date] = None,
+        payment_method: Optional[str] = None,
     ) -> CheckoutOrderSearchResponse:
         stmt = self._filtered_orders(
             customer_id=customer_id,
@@ -524,6 +581,7 @@ class CheckoutService:
             store_name=store_name,
             business_date=business_date,
         )
+        stmt = _with_payment_method(stmt, payment_method)
         total = self.db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
         rows = self.db.scalars(
             stmt.options(*_order_options())
@@ -730,6 +788,43 @@ class CheckoutService:
                 )
             )
         return rows
+
+    def daily_report(self, *, payment_method: Optional[str] = None, **filters) -> DailyReportResponse:
+        """SQL 加總的當日報表。必須指定 business_date；明細請用 search 分頁。"""
+        if filters.get("business_date") is None:
+            _raise(422, BusinessErrorCode.INVALID_PAYMENT, "日報表必須指定營業日 businessDate")
+        row = self.daily_summary_rows(payment_method=payment_method, **filters)[0]
+        counts = self._payment_line_counts(payment_method=payment_method, **filters)
+        return _to_daily_report(row, counts, payment_method)
+
+    def _payment_line_counts(self, *, payment_method: Optional[str] = None, **filters) -> dict[str, int]:
+        """付款列數（不是訂單數），篩選規則與 daily_summary_rows 的付款加總相同。"""
+        base = self._filtered_orders(**filters).subquery()
+        pay = (payment_method or "").strip()
+        if pay and pay != "all":
+            src = (
+                select(*base.c)
+                .where(
+                    exists(
+                        select(CheckoutPayment.id).where(
+                            CheckoutPayment.order_id == base.c.id,
+                            CheckoutPayment.type == pay,
+                        )
+                    )
+                )
+                .subquery()
+            )
+        else:
+            src = base
+        stmt = (
+            select(CheckoutPayment.type, func.count(CheckoutPayment.id))
+            .select_from(src)
+            .join(CheckoutPayment, CheckoutPayment.order_id == src.c.id)
+        )
+        if pay and pay != "all":
+            stmt = stmt.where(CheckoutPayment.type == pay)
+        rows = self.db.execute(stmt.group_by(CheckoutPayment.type)).all()
+        return {str(payment_type): int(count or 0) for payment_type, count in rows}
 
     def update_payments(
         self,
