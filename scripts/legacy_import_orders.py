@@ -206,7 +206,13 @@ class OrderContext:
 
 
 def resolve_stores(db: Session, online_store_name: str) -> OrderContext:
-    default = db.scalar(select(StoreBranch.name).where(StoreBranch.is_default.is_(True)))
+    default = db.scalar(
+        select(StoreBranch.name)
+        .where(StoreBranch.is_default.is_(True))
+        .order_by(StoreBranch.created_at, StoreBranch.name)
+    )
+    if default is None:
+        default = db.scalar(select(StoreBranch.name).order_by(StoreBranch.created_at, StoreBranch.name))
     online = db.get(StoreBranch, online_store_name)
     return OrderContext(default_store=default, online_store=online.name if online else None)
 

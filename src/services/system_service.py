@@ -49,6 +49,7 @@ class SystemService:
         name = data.name.strip()
         if not name:
             _raise(400, BusinessErrorCode.INVALID_LOCATION_TRANSFER, "門市名稱不可空白")
+        self._lock_stores()
         if self.db.get(StoreBranch, name) is not None:
             _raise(400, BusinessErrorCode.INVALID_LOCATION_TRANSFER, "門市已存在")
         normal, returned, preorder = require_store_locations(
@@ -60,9 +61,10 @@ class SystemService:
         if preorder is None:
             # 沒指定時綁系統地點「預購保留」。
             preorder = system_location(self.db, "preorder")
+        has_store = self.db.scalar(select(StoreBranch.name).limit(1)) is not None
         row = StoreBranch(
             name=name,
-            is_default=False,
+            is_default=not has_store,
             inventory_location_id=normal.id,
             returned_inventory_location_id=returned.id,
             preorder_inventory_location_id=preorder.id,

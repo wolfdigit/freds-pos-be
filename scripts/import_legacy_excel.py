@@ -14,15 +14,15 @@
   stock      庫存（Inventory_Snapshot 的 Current_Stock）。寫到 --location（預設系統地點「公司總倉」），
              「設定成」檔案裡的數量（不是加上去），所以重跑不會重複加庫存。
              有變動的才寫一筆庫存異動（類別「匯入」），可在庫存紀錄查到。
-  defects    瑕疵庫存（Defect_Log）。依貨號加總數量，「設定成」預設退貨點的庫存：預設門市綁定的
-             退貨地點，找不到時用系統地點「退貨品」（可用 --defect-location 指定）。
+  defects    瑕疵庫存（Defect_Log）。依貨號加總數量，「設定成」預設退貨點的庫存：預設門市（找不到時
+             取最早建立的門市）綁定的退貨地點，找不到時用系統地點「退貨品」（可用 --defect-location 指定）。
   customers  會員（Customer_Master）。以正規化後的手機號碼為鍵：沒有就新增，有就更新姓名、
              email、備註。沒有手機的會員依工作表順序填入不重複的假號 00000001、00000002…
              （跳過資料庫已用的號碼），並在報告裡提醒；重跑時用「姓名完全相同」對回原本的假號。
              共用同一個 email 的會員全部拒絕並列在報告裡。會員等級（normal）與累計消費不會被改動。
   orders     歷史結帳單（Transaction_Log）。一個 Order_Group_ID 一張單（空白時用 Order_ID），
              單號沿用舊系統編號，重跑時已存在的單「不變」。渠道「官網」→ 官網門市（--online-store），
-             其他（門市、Wholesale-Pre）→ 預設門市。時間視為台北時間換成 UTC，營業日用台北日期。
+             其他（門市、Wholesale-Pre）→ 預設門市（找不到時自動套用最早建立的門市）。時間視為台北時間換成 UTC，營業日用台北日期。
              付款方式：現金→現金、LinePay→LINE Pay、刷卡→信用卡、官網刷卡結帳→官網刷卡、
              官網貨到付款／賣貨便→貨到付款、匯款(中信)→轉帳(中信)、匯款(聯邦)→轉帳(聯邦)；
              同一張單依付款方式加總（含該列運費）。Unpaid、Cancelled、數量空白的品項略過；
@@ -577,12 +577,18 @@ def find_location(db: Session, key: str) -> Optional[InventoryLocation]:
 
 
 def find_defect_location(db: Session, key: Optional[str]) -> Optional[InventoryLocation]:
-    """瑕疵庫存要放的退貨點。沒指定時：預設門市綁定的退貨地點，再來是系統地點「退貨品」。"""
+    """瑕疵庫存要放的退貨點。沒指定時：預設門市（沒有時取最早建立的門市）綁定的退貨地點，再來是系統地點「退貨品」。"""
     if key:
         return find_location(db, key)
     from src.models.system import StoreBranch
 
-    store = db.scalar(select(StoreBranch).where(StoreBranch.is_default.is_(True)))
+    store = db.scalar(
+        select(StoreBranch)
+        .where(StoreBranch.is_default.is_(True))
+        .order_by(StoreBranch.created_at, StoreBranch.name)
+    )
+    if store is None:
+        store = db.scalar(select(StoreBranch).order_by(StoreBranch.created_at, StoreBranch.name))
     if store is not None:
         loc = db.get(InventoryLocation, store.returned_inventory_location_id)
         if loc is not None:

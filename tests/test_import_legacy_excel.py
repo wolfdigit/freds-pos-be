@@ -661,3 +661,48 @@ def test_orders_reject_number_used_by_new_system_and_missing_online_store(tmp_pa
     assert rows["PAY-20260301-0002"]["action"] == "reject"
     assert "找不到官網門市" in rows["PAY-20260301-0002"]["messages"]
     assert "Transaction_Log 第" in out  # 失敗清單列出被拒絕的單
+
+
+def test_fallback_to_first_store_when_no_default_store(tmp_path, db_url):
+    from src.models.checkout import CheckoutOrder
+    from src.models.system import StoreBranch
+
+    engine = create_engine(db_url)
+    with Session(engine) as db:
+        db.add_all(
+            [
+                StoreBranch(
+                    name="B 門市", is_default=False, created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                    inventory_location_id="loc-qa-2",
+                    returned_inventory_location_id="loc-qa-2", preorder_inventory_location_id="loc-qa-2",
+                ),
+                StoreBranch(
+                    name="A 門市", is_default=False, created_at=datetime(2026, 1, 2, tzinfo=timezone.utc),
+                    inventory_location_id="loc-qa-2",
+                    returned_inventory_location_id="loc-qa-def", preorder_inventory_location_id="loc-qa-2",
+                ),
+                StoreBranch(
+                    name="官網", is_default=False, created_at=datetime(2026, 1, 3, tzinfo=timezone.utc),
+                    inventory_location_id="loc-qa-2",
+                    returned_inventory_location_id="loc-qa-def", preorder_inventory_location_id="loc-qa-2",
+                ),
+            ]
+        )
+        db.commit()
+    engine.dispose()
+
+    defects_xlsx = _default_workbook(tmp_path)
+    code, out, err, _ = _run(db_url, defects_xlsx, "--only", "products,defects")
+    assert code == 0, err
+    assert "瑕疵退貨點：QA 門市 (loc-qa-2)" in out
+
+    xlsx = _orders_workbook(tmp_path)
+    code, out, err, _ = _run(db_url, xlsx, *ORDER_ARGS, "--execute", stdin_text=_target(db_url) + "\n")
+    assert code == 0, err
+    engine = create_engine(db_url)
+    with Session(engine) as db:
+        orders = {o.order_number: o for o in db.scalars(select(CheckoutOrder))}
+        assert orders["PAY-20260301-0001"].branch_name == "B 門市"
+        assert orders["PAY-20260301-0004"].branch_name == "B 門市"
+        assert orders["PAY-20260301-0002"].branch_name == "官網"
+    engine.dispose()
