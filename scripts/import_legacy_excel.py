@@ -22,7 +22,7 @@
              共用同一個 email 的會員全部拒絕並列在報告裡。會員等級（normal）與累計消費不會被改動。
   orders     歷史結帳單（Transaction_Log）。一個 Order_Group_ID 一張單（空白時用 Order_ID），
              單號沿用舊系統編號，重跑時已存在的單「不變」。渠道「官網」→ 官網門市（--online-store），
-             其他（門市、Wholesale-Pre）→ 預設門市（找不到時自動套用最早建立的門市）。時間視為台北時間換成 UTC，營業日用台北日期。
+             其他（門市、Wholesale-Pre）→ 預設門市（找不到時自動套用最早建立的門市）。時間視為台北時間換成 UTC，營業日用台北日期；交易日期空白預設填入 Unix epoch 0（1970/01/01）並提醒。
              付款方式：現金→現金、LinePay→LINE Pay、刷卡→信用卡、官網刷卡結帳→官網刷卡、
              官網貨到付款／賣貨便→貨到付款、匯款(中信)→轉帳(中信)、匯款(聯邦)→轉帳(聯邦)；
              同一張單依付款方式加總（含該列運費）。Unpaid、Cancelled、數量空白的品項略過；
@@ -994,7 +994,7 @@ def report_rows(plan: Plan) -> List[List[str]]:
     rows: List[List[str]] = []
 
     def add(sheet, entity, r, key, detail=""):
-        msgs = [f"錯誤：{m}" for m in r.errors] + [f"提醒：{m}" for m in r.warnings]
+        msgs = [f"ERROR：{m}" for m in r.errors] + [f"WARNING：{m}" for m in r.warnings]
         if r.action in ("create", "update", "unchanged", "set", "skip", "reject") or msgs:
             rows.append([sheet, str(r.row), entity, key, r.action, detail, "；".join(msgs)])
 
@@ -1011,7 +1011,7 @@ def report_rows(plan: Plan) -> List[List[str]]:
             add("Defect_Log", "defects", r, r.sku or "", detail)
     if "orders" in plan.entities:
         for g in plan.orders:
-            msgs = [f"錯誤：{m}" for m in g.errors] + [f"提醒：{m}" for m in g.warnings]
+            msgs = [f"ERROR：{m}" for m in g.errors] + [f"WARNING：{m}" for m in g.warnings]
             if g.action == "skip":
                 msgs = [f"略過：{m}" for m in g.skip_reasons]
             detail = f"{len(g.included)} 列／金額 {g.total_amount}" + ("／待出貨" if g.pending else "")
@@ -1106,7 +1106,7 @@ def format_summary(
         lines.append("")
         lines.append(f"==== 失敗（不匯入）的列：{len(failed)} 列 ====")
         for entity, r in failed:
-            msgs = [f"錯誤：{m}" for m in r.errors] + [f"提醒：{m}" for m in r.warnings]
+            msgs = [f"ERROR：{m}" for m in r.errors] + [f"WARNING：{m}" for m in r.warnings]
             lines.append(f"  {SHEET_OF[entity]} 第 {r.row} 列 {_row_key(entity, r)}：" + "；".join(msgs))
     warned = [
         (e, r) for e in plan.summary() for r in plan.rows_for(e) if r.action not in ("reject", "skip") and r.warnings
