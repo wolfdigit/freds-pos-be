@@ -11,4 +11,7 @@ PyJWT>=2.9.0
 cryptography>=43.0.0
 pytest>=8.2.0
 httpx>=0.27.0
-
+# FastAPI 0.165.1 的內建 telemetry 以位置參數呼叫 get_logger；
+# opentelemetry-api 1.46 把選用參數改成僅能用關鍵字，fresh install 會讓每個請求 TypeError。
+# 此套件由 fastapi 間接引入（非本專案直接使用）。FastAPI 修好後即可拿掉此上限。
+opentelemetry-api>=1.45.3,<1.46
