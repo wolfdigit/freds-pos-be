@@ -50,6 +50,25 @@ PAYMENT_MAP = {
 }
 ONLINE_CHANNELS = {"官網"}
 _CHUNK = 500
+_ORDER_NUMBER_DT_RE = re.compile(r"^[A-Za-z]+-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})?$")
+
+
+def _parse_order_number_datetime(order_number: Optional[str]) -> Optional[datetime]:
+    if not order_number:
+        return None
+    m = _ORDER_NUMBER_DT_RE.match(order_number.strip())
+    if not m:
+        return None
+    year, month, day, hour, minute = (int(m.group(i)) for i in range(1, 6))
+    second = int(m.group(6)) if m.group(6) else 0
+    try:
+        return datetime(year, month, day, hour, minute, second)
+    except ValueError:
+        return None
+
+
+def _is_missing_time(dt: datetime) -> bool:
+    return dt.hour == 0 and dt.minute == 0 and dt.second == 0 and dt.microsecond == 0
 
 
 def _pay_key(value: str) -> str:
@@ -150,7 +169,21 @@ def _cell(values, index, *names):
 def read_orders(sheet) -> List[OrderLine]:
     header, rows = sheet
     idx = _header_index(header)
+
+    def _is_blank_header(pos: int) -> bool:
+        return pos < len(header) and not (header[pos] is not None and str(header[pos]).strip())
+
+    # 舊檔標題列有時 A 欄（Transaction_Date）與 O 欄（舊系統營收欄 `）為空白。
+    date_col = idx.get("transaction_date")
+    if date_col is None and _is_blank_header(0):
+        date_col = 0
     rev_col = idx.get("`")
+    if rev_col is None:
+        rev_date_col = idx.get("revenue_date")
+        candidate = (rev_date_col + 1) if rev_date_col is not None else 14
+        if _is_blank_header(candidate):
+            rev_col = candidate
+
     lines: List[OrderLine] = []
     for row_no, values in rows:
         ln = OrderLine(row=row_no)
@@ -164,7 +197,7 @@ def read_orders(sheet) -> List[OrderLine]:
         ln.ship_status = _text(_cell(values, idx, "Shipping_Status"))
         ln.user = _text(_cell(values, idx, "Entry_User"))
         ln.note = _text(_cell(values, idx, "Note"))
-        raw_date = _cell(values, idx, "Transaction_Date")
+        raw_date = values[date_col] if date_col is not None and date_col < len(values) else None
         ln.date = raw_date if isinstance(raw_date, datetime) else None
         for attr, col, label in (
             ("qty", "Qty", "數量"),
@@ -306,12 +339,20 @@ def plan_orders(
                 g.warnings.append("有多位同名會員，訂單不連結會員，只保留姓名")
             else:
                 g.warnings.append("會員不在新系統，訂單只保留姓名")
+        order_dt = _parse_order_number_datetime(g.order_number)
         dates = [ln.date for ln in included if ln.date]
         if not dates:
-            g.created_at = EPOCH_ZERO
-            g.warnings.append("沒有交易日期，改用 1970/01/01")
+            if order_dt is not None:
+                g.created_at = order_dt.replace(tzinfo=TAIPEI).astimezone(timezone.utc)
+                g.warnings.append("沒有交易日期，改用單號時間")
+            else:
+                g.created_at = EPOCH_ZERO
+                g.warnings.append("沒有交易日期，改用 1970/01/01")
         else:
             first = min(dates)
+            if _is_missing_time(first) and order_dt is not None:
+                first = first.replace(hour=order_dt.hour, minute=order_dt.minute, second=order_dt.second)
+                g.warnings.append("交易時間缺少時分秒，改用單號時間補齊")
             g.created_at = (first if first.tzinfo else first.replace(tzinfo=TAIPEI)).astimezone(timezone.utc)
             if len({d.astimezone(TAIPEI).date() if d.tzinfo else d.date() for d in dates}) > 1:
                 g.warnings.append("同一張單的品項日期不同，用最早的時間")

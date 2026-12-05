@@ -741,3 +741,86 @@ def test_orders_blank_date_defaults_to_epoch_zero_with_warning(tmp_path, db_url)
         assert order.created_at.replace(tzinfo=timezone.utc).timestamp() == 0
         assert order.business_date.isoformat() == "1970-01-01"
     engine.dispose()
+
+
+def test_orders_blank_date_and_revenue_headers_fallback_to_col_a_and_o(tmp_path, db_url):
+    from src.models.checkout import CheckoutOrder
+
+    _add_stores(db_url)
+    path = tmp_path / "blank_headers.xlsx"
+    wb = openpyxl.Workbook()
+    wb.remove(wb.active)
+    ws_p = wb.create_sheet("Product_Master")
+    ws_p.append(PRODUCT_HEADER)
+    ws_p.append(_product("QA-SKU-1"))
+    ws_t = wb.create_sheet("Transaction_Log")
+    blank_header = list(TXN_HEADER)
+    blank_header[0] = None   # A 欄（Transaction_Date）標題空白
+    blank_header[14] = None  # O 欄（舊系統營收欄 `）標題空白
+    ws_t.append(blank_header)
+    ws_t.append(_txn("PAY-20260301-0099", 1, "QA-SKU-1", -2, 500, 500, "現金"))
+    wb.save(path)
+
+    code, out, err, report = _run(
+        db_url, path, "--only", "products,orders", "--execute", stdin_text=_target(db_url) + "\n"
+    )
+    assert code == 0, err
+    assert "orders_created=1" in out
+    assert "匯入差額 0" in out
+    order_rows = [r for r in _report(report) if r["entity"] == "orders"]
+    assert len(order_rows) == 1
+    assert order_rows[0]["action"] == "create"
+    assert order_rows[0]["messages"] == ""
+
+    engine = create_engine(db_url)
+    with Session(engine) as db:
+        order = db.scalar(select(CheckoutOrder).where(CheckoutOrder.order_number == "PAY-20260301-0099"))
+        assert order is not None
+        assert order.created_at.replace(tzinfo=timezone.utc) == datetime(2026, 3, 1, 2, 30, tzinfo=timezone.utc)
+        assert order.business_date.isoformat() == "2026-03-01"
+    engine.dispose()
+
+
+def test_orders_missing_time_falls_back_to_order_number(tmp_path, db_url):
+    from src.models.checkout import CheckoutOrder
+
+    _add_stores(db_url)
+    xlsx = _workbook(
+        tmp_path / "missing_time.xlsx",
+        products=[_product("QA-SKU-1")],
+        orders=[
+            # 有日期但缺少時分秒（00:00:00）→ 用單號的 20:09 補齊時分秒，保留原日期
+            _txn("PAY-20261205-2009", 1, "QA-SKU-1", -1, 500, 500, "現金", date=datetime(2026, 12, 5, 0, 0, 0)),
+            # 交易日期完全空白，但單號含日期與時間 → 用單號時間 2026/10/23 15:05
+            _txn("PAY-20261023-1505", 1, "QA-SKU-1", -1, 500, 500, "現金", date=None),
+            # 缺少時分秒但單號後四碼非合法時間（99:99）→ 維持 00:00:00
+            _txn("PAY-20261205-9999", 1, "QA-SKU-1", -1, 500, 500, "現金", date=datetime(2026, 12, 5, 0, 0, 0)),
+        ],
+    )
+    code, out, err, report = _run(
+        db_url, xlsx, "--only", "products,orders", "--execute", stdin_text=_target(db_url) + "\n"
+    )
+    assert code == 0, err
+    assert "orders_created=3" in out
+
+    by_key = {r["key"]: r for r in _report(report) if r["entity"] == "orders"}
+    assert "WARNING：交易時間缺少時分秒，改用單號時間補齊" in by_key["PAY-20261205-2009"]["messages"]
+    assert "WARNING：沒有交易日期，改用單號時間" in by_key["PAY-20261023-1505"]["messages"]
+    assert "改用單號時間" not in by_key["PAY-20261205-9999"]["messages"]
+
+    engine = create_engine(db_url)
+    with Session(engine) as db:
+        orders = {o.order_number: o for o in db.scalars(select(CheckoutOrder))}
+        # 台北 2026-12-05 20:09 → UTC 2026-12-05 12:09
+        o1 = orders["PAY-20261205-2009"]
+        assert o1.created_at.replace(tzinfo=timezone.utc) == datetime(2026, 12, 5, 12, 9, 0, tzinfo=timezone.utc)
+        assert o1.business_date.isoformat() == "2026-12-05"
+        # 台北 2026-10-23 15:05 → UTC 2026-10-23 07:05
+        o2 = orders["PAY-20261023-1505"]
+        assert o2.created_at.replace(tzinfo=timezone.utc) == datetime(2026, 10, 23, 7, 5, 0, tzinfo=timezone.utc)
+        assert o2.business_date.isoformat() == "2026-10-23"
+        # 台北 2026-12-05 00:00 → UTC 2026-12-04 16:00
+        o3 = orders["PAY-20261205-9999"]
+        assert o3.created_at.replace(tzinfo=timezone.utc) == datetime(2026, 12, 4, 16, 0, 0, tzinfo=timezone.utc)
+        assert o3.business_date.isoformat() == "2026-12-05"
+    engine.dispose()
