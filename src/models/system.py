@@ -3,10 +3,14 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, PrimaryKeyConstraint, String, Text
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, PrimaryKeyConstraint, String, Text, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from src.db.base_class import Base
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 class StoreBranch(Base):
@@ -14,6 +18,9 @@ class StoreBranch(Base):
 
     name: Mapped[str] = mapped_column(String(128), primary_key=True)
     is_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utc_now, server_default=text("CURRENT_TIMESTAMP")
+    )
     inventory_location_id: Mapped[str] = mapped_column(
         String(64),
         ForeignKey("inventory_location.id", name="fk_store_branch_inventory_location", ondelete="RESTRICT"),
@@ -49,10 +56,6 @@ class StoreBranch(Base):
     __table_args__ = (
         CheckConstraint("product_scope IN ('all', 'list')", name="ck_store_branch_product_scope"),
     )
-
-
-def _utc_now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 class StoreProduct(Base):

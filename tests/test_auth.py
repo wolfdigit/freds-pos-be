@@ -532,6 +532,22 @@ def test_staff_cannot_manage_store_list_but_can_choose_one(client, google_jwks):
     assert last.json()["code"] == "LAST_STORE"
 
 
+def test_first_created_store_is_marked_default(client, google_jwks):
+    _add_account(ADMIN_EMAIL, "admin", "管理員")
+    admin = _login(client, google_jwks, ADMIN_EMAIL)
+
+    first = client.post("/api/v1/system/stores", json=_store_body("第一間門市"), headers=_auth(admin["token"]))
+    assert first.status_code == 201
+    assert first.json()["isDefault"] is True
+
+    second = client.post("/api/v1/system/stores", json=_store_body("第二間門市"), headers=_auth(admin["token"]))
+    assert second.status_code == 201
+    assert second.json()["isDefault"] is False
+
+    listed = {row["name"]: row["isDefault"] for row in client.get("/api/v1/system/stores", headers=_auth(admin["token"])).json()}
+    assert listed == {"第一間門市": True, "第二間門市": False}
+
+
 def test_store_management_follows_role_on_the_next_request(client, google_jwks):
     _add_account(ADMIN_EMAIL, "admin", "管理員甲")
     _add_account(STAFF_EMAIL, "admin", "管理員乙")
