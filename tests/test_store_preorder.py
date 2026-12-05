@@ -1,5 +1,5 @@
 from src.services.inventory_service import (
-    DEFAULT_STORE_LOCATION_ID,
+    COMPANY_LOCATION_ID,
     PREORDER_LOCATION_ID,
     RETURNED_LOCATION_ID,
 )
@@ -22,7 +22,7 @@ def test_new_store_defaults_preorder_binding_and_rebind_keeps_or_changes_it(clie
         "/api/v1/system/stores",
         json={
             "name": "新門市",
-            "inventoryLocationId": DEFAULT_STORE_LOCATION_ID,
+            "inventoryLocationId": COMPANY_LOCATION_ID,
             "returnedInventoryLocationId": RETURNED_LOCATION_ID,
         },
         headers=headers,
@@ -35,7 +35,7 @@ def test_new_store_defaults_preorder_binding_and_rebind_keeps_or_changes_it(clie
 
     kept = client.put(
         "/api/v1/system/stores/新門市",
-        json={"inventoryLocationId": DEFAULT_STORE_LOCATION_ID, "returnedInventoryLocationId": ctx["shelf"]},
+        json={"inventoryLocationId": COMPANY_LOCATION_ID, "returnedInventoryLocationId": ctx["shelf"]},
         headers=headers,
     )
     assert kept.status_code == 200, kept.text
@@ -45,7 +45,7 @@ def test_new_store_defaults_preorder_binding_and_rebind_keeps_or_changes_it(clie
     changed = client.put(
         "/api/v1/system/stores/新門市",
         json={
-            "inventoryLocationId": DEFAULT_STORE_LOCATION_ID,
+            "inventoryLocationId": COMPANY_LOCATION_ID,
             "returnedInventoryLocationId": RETURNED_LOCATION_ID,
             "preorderInventoryLocationId": ctx["shelf"],
         },

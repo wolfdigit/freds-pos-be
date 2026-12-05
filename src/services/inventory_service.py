@@ -40,20 +40,10 @@ from src.schemas.inventory import (
 )
 from src.services.location_integrity import location_delete_blocked_by_store_fk
 
-DEFAULT_LOCATIONS = (
-    ("e1a10001-0000-4000-8000-000000000001", "門市現貨", "🏪", True, 1, "store"),
-    ("e1a10002-0000-4000-8000-000000000002", "後方倉庫", "📦", False, 2, "warehouse"),
-    ("e1a10003-0000-4000-8000-000000000003", "公司總倉", "🏢", False, 3, "company"),
-    ("e1a10004-0000-4000-8000-000000000004", "調度暫存", "🚚", False, 4, "other"),
-    ("e1a10005-0000-4000-8000-000000000005", "退貨品", "↩️", False, 5, "returned"),
-)
-DEFAULT_STORE_LOCATION_ID = DEFAULT_LOCATIONS[0][0]
-RETURNED_LOCATION_ID = DEFAULT_LOCATIONS[4][0]
-LEGACY_LOCATION_IDS = {legacy: loc_id for loc_id, *_rest, legacy in DEFAULT_LOCATIONS}
+LEGACY_LOCATION_IDS: Dict[str, str] = {}
 MIN_LOCATION_COUNT = 1
 
 # 三個系統地點：一開始就存在、不能刪，可以改名和改圖示。系統只認 system_role，不認名稱。
-# 公司總倉與退貨品沿用原本的預設地點（同一個 id、不改名）；預購保留是新地點。
 # (system_role, 固定 id, 預設名稱, 圖示, 排序, 沿用同 id 的既有地點)
 SYSTEM_LOCATIONS = (
     ("company", "e1a10003-0000-4000-8000-000000000003", "公司總倉", "🏢", 3, True),
@@ -63,11 +53,10 @@ SYSTEM_LOCATIONS = (
 COMPANY_LOCATION_ID = SYSTEM_LOCATIONS[0][1]
 DEFECTIVE_LOCATION_ID = SYSTEM_LOCATIONS[1][1]
 PREORDER_LOCATION_ID = SYSTEM_LOCATIONS[2][1]
+RETURNED_LOCATION_ID = DEFECTIVE_LOCATION_ID
 SYSTEM_ROLE_LABELS = {"company": "公司總倉", "preorder": "預購保留", "defective": "退貨品"}
 DEFAULT_LOCATION_NAMES: Dict[str, str] = {
-    **{loc_id: name for loc_id, name, *_ in DEFAULT_LOCATIONS},
-    **{legacy: name for _loc_id, name, *_r, legacy in DEFAULT_LOCATIONS},
-    **{loc_id: name for _role, loc_id, name, *_ in SYSTEM_LOCATIONS},
+    loc_id: name for _role, loc_id, name, *_ in SYSTEM_LOCATIONS
 }
 
 
@@ -116,19 +105,6 @@ def list_locations(db: Session) -> List[InventoryLocation]:
 
 def ensure_locations(db: Session) -> List[InventoryLocation]:
     rows = list_locations(db)
-    if not rows:
-        for loc_id, name, icon, is_default, order, _legacy in DEFAULT_LOCATIONS:
-            db.add(
-                InventoryLocation(
-                    id=loc_id,
-                    name=name,
-                    icon=icon,
-                    is_default=is_default,
-                    display_order=order,
-                )
-            )
-        db.flush()
-        rows = list_locations(db)
     if _ensure_system_locations(db, rows):
         rows = list_locations(db)
     return rows

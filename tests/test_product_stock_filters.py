@@ -12,7 +12,7 @@ def _catalog(client, google_jwks, *, select_store: bool = True):
         _select(client, login["token"], "奇可門市")
     headers = _auth(login["token"])
     locations = client.get("/api/v1/inventory/locations", headers=headers).json()
-    warehouse = next(row["id"] for row in locations if row["name"] == "後方倉庫")
+    warehouse = next(row["id"] for row in locations if row["name"] == "公司總倉")
     ids = {sku: _create(client, headers, sku) for sku in ["A-NONE", "B-TWO", "C-THREE", "D-NEG", "E-WH", "F-GONE"]}
     _set_location_qty(ids["B-TWO"], shelf, 2)
     _set_location_qty(ids["C-THREE"], shelf, 3)

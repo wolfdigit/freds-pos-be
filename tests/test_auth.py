@@ -18,7 +18,7 @@ from src.schemas.system import UpdateOAuthAccountRequest
 from src.services.bootstrap import bootstrap_admin_if_empty
 from src.services.google_identity import GoogleTokenError, verify_google_id_token
 from src.services.inventory_service import (
-    DEFAULT_STORE_LOCATION_ID,
+    COMPANY_LOCATION_ID,
     PREORDER_LOCATION_ID,
     RETURNED_LOCATION_ID,
     ensure_locations,
@@ -61,7 +61,7 @@ def _add_account(email: str, role: str = "admin", name: str = "收銀員", accou
 def _store_body(name: str) -> dict:
     return {
         "name": name,
-        "inventoryLocationId": DEFAULT_STORE_LOCATION_ID,
+        "inventoryLocationId": COMPANY_LOCATION_ID,
         "returnedInventoryLocationId": RETURNED_LOCATION_ID,
     }
 
@@ -242,7 +242,7 @@ def test_admin_without_a_store_can_use_business_apis_and_checkout_still_needs_on
     locations = client.get("/api/v1/inventory/locations", headers=admin_headers)
     assert locations.status_code == 200, locations.text
     by_name = {row["name"]: row["id"] for row in locations.json()}
-    assert by_name["門市現貨"] == DEFAULT_STORE_LOCATION_ID
+    assert by_name["公司總倉"] == COMPANY_LOCATION_ID
     assert by_name["退貨品"] == RETURNED_LOCATION_ID
 
     created_location = client.post("/api/v1/inventory/locations", json={"name": "展示櫃"}, headers=admin_headers)
@@ -252,13 +252,13 @@ def test_admin_without_a_store_can_use_business_apis_and_checkout_still_needs_on
         "/api/v1/system/stores",
         json={
             "name": "第一間",
-            "inventoryLocationId": by_name["門市現貨"],
+            "inventoryLocationId": by_name["公司總倉"],
             "returnedInventoryLocationId": by_name["退貨品"],
         },
         headers=admin_headers,
     )
     assert created_store.status_code == 201, created_store.text
-    assert created_store.json()["inventoryLocationId"] == DEFAULT_STORE_LOCATION_ID
+    assert created_store.json()["inventoryLocationId"] == COMPANY_LOCATION_ID
     me = client.get("/api/v1/auth/me", headers=admin_headers)
     assert me.status_code == 200
     assert me.json()["storeSelected"] is False
@@ -281,7 +281,7 @@ def test_admin_without_a_store_can_use_business_apis_and_checkout_still_needs_on
         "/api/v1/inventory/adjustments",
         json={
             "productId": product["id"],
-            "location": DEFAULT_STORE_LOCATION_ID,
+            "location": COMPANY_LOCATION_ID,
             "newQuantity": 4,
             "reason": "盤點",
         },
@@ -298,7 +298,7 @@ def test_admin_without_a_store_can_use_business_apis_and_checkout_still_needs_on
     assert searched.status_code == 200
     assert searched.json()["items"][0]["loginStoreQuantity"] is None
     assert searched.json()["items"][0]["loginStoreReturnedQuantity"] is None
-    assert _stock_qty(product["id"], DEFAULT_STORE_LOCATION_ID) == 4
+    assert _stock_qty(product["id"], COMPANY_LOCATION_ID) == 4
 
     refused = client.post(
         "/api/v1/checkout/orders",
@@ -312,7 +312,7 @@ def test_admin_without_a_store_can_use_business_apis_and_checkout_still_needs_on
     )
     assert refused.status_code == 403, refused.text
     assert refused.json()["code"] == "AUTH_STORE_REQUIRED"
-    assert _stock_qty(product["id"], DEFAULT_STORE_LOCATION_ID) == 4
+    assert _stock_qty(product["id"], COMPANY_LOCATION_ID) == 4
 
     assert client.get("/api/v1/customers", headers=admin_headers).status_code == 200
     assert client.get("/api/v1/checkout/orders", headers=admin_headers).status_code == 200
@@ -341,8 +341,8 @@ def test_admin_without_a_store_can_use_business_apis_and_checkout_still_needs_on
     assert checked_out.status_code == 201, checked_out.text
     order = checked_out.json()["order"]
     assert order["branchId"] == "第一間"
-    assert order["items"][0]["inventoryLocationId"] == DEFAULT_STORE_LOCATION_ID
-    assert _stock_qty(product["id"], DEFAULT_STORE_LOCATION_ID) == 3
+    assert order["items"][0]["inventoryLocationId"] == COMPANY_LOCATION_ID
+    assert _stock_qty(product["id"], COMPANY_LOCATION_ID) == 3
     assert client.get("/api/v1/inventory/locations", headers=admin_headers).status_code == 200
 
     still_blocked = client.get("/api/v1/inventory/locations", headers=staff_headers)

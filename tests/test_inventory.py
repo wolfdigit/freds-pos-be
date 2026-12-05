@@ -47,7 +47,7 @@ def test_receipt_transfer_adjust_and_store_quantity(client, google_jwks):
 
     locations = client.get("/api/v1/inventory/locations", headers=headers)
     assert locations.status_code == 200
-    warehouse = next(row for row in locations.json() if row["name"] == "後方倉庫")
+    warehouse = next(row for row in locations.json() if row["name"] == "公司總倉")
     assert shelf in [row["id"] for row in locations.json()]
 
     receipt = client.post(
@@ -97,7 +97,7 @@ def test_receipt_transfer_adjust_and_store_quantity(client, google_jwks):
     assert adjusted.status_code == 200, adjusted.text
     assert _stock_qty(product_id, shelf) == -2
 
-    duplicate = client.post("/api/v1/inventory/locations", json={"name": "後方倉庫"}, headers=headers)
+    duplicate = client.post("/api/v1/inventory/locations", json={"name": warehouse["name"]}, headers=headers)
     assert duplicate.status_code == 409
     assert duplicate.json()["code"] == "LOCATION_NAME_TAKEN"
 
@@ -183,7 +183,7 @@ def _move_all_then_delete_rebinds_the_store(client, google_jwks):
     assert blocked.json()["code"] == "LOCATION_NOT_EMPTY"
 
     locations = client.get("/api/v1/inventory/locations", headers=headers).json()
-    warehouse = next(row for row in locations if row["name"] == "後方倉庫")
+    warehouse = next(row for row in locations if row["name"] == "公司總倉")
     moved = client.post(
         "/api/v1/inventory/transfers/all",
         json={"fromLocation": shelf, "toLocation": warehouse["id"]},
@@ -349,7 +349,7 @@ def test_total_inventory_includes_warehouse_returns_and_negatives(client, google
     headers = _auth(login["token"])
     product_id = _product(client, login["token"], "SKU-SUM")
     locations = client.get("/api/v1/inventory/locations", headers=headers).json()
-    warehouse = next(row for row in locations if row["name"] == "後方倉庫")
+    warehouse = next(row for row in locations if row["name"] == "公司總倉")
     client.post(
         "/api/v1/inventory/receipts",
         json={"locationId": shelf, "items": [{"productId": product_id, "quantity": 4}]},

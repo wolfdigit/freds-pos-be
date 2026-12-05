@@ -288,7 +288,7 @@ def test_inventory_log_export_filters_type_and_checkout(client, google_jwks):
     renamed = client.put(f"/api/v1/products/{product_id}", json={"name": "=1+1"}, headers=headers)
     assert renamed.status_code == 200, renamed.text
     locations = client.get("/api/v1/inventory/locations", headers=headers).json()
-    warehouse = next(row["id"] for row in locations if row["name"] == "後方倉庫")
+    warehouse = client.post("/api/v1/inventory/locations", json={"name": "後方倉庫"}, headers=headers).json()["id"]
     receipt = client.post(
         "/api/v1/inventory/receipts",
         json={"locationId": shelf, "supplier": "甲商", "note": "進貨備註", "items": [{"productId": product_id, "quantity": 5}]},

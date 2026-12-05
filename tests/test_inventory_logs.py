@@ -38,7 +38,7 @@ def test_unified_logs_group_operations_and_support_all_filters(client, google_jw
     headers = _auth(login["token"])
 
     locations = client.get("/api/v1/inventory/locations", headers=headers).json()
-    warehouse = next(row for row in locations if row["name"] == "後方倉庫")
+    warehouse = client.post("/api/v1/inventory/locations", json={"name": "後方倉庫"}, headers=headers).json()
 
     car_id = _product(client, login["token"], "MGT-001", "4710000000111", "GT-R R34", "MINI GT")
     bus_id = _product(client, login["token"], "TLV-999", "4710000000222", "都營巴士", "TOMICA")
