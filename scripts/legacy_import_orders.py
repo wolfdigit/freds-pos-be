@@ -33,6 +33,7 @@ NO_SKU_NAME = "舊系統無貨號商品"
 PLACEHOLDER_NOTE = "舊系統歷史訂單用的佔位商品（匯入時建立，已隱藏）"
 PENDING_NOTE = "待出貨"
 RETAIL_CUSTOMERS = {"retail", "散客", "零售"}
+EPOCH_ZERO = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 # 舊系統付款方式 → 新系統 7 種付款方式。
 PAYMENT_MAP = {
@@ -307,7 +308,8 @@ def plan_orders(
                 g.warnings.append("會員不在新系統，訂單只保留姓名")
         dates = [ln.date for ln in included if ln.date]
         if not dates:
-            g.errors.append("沒有交易日期")
+            g.created_at = EPOCH_ZERO
+            g.warnings.append("沒有交易日期，改用 1970/01/01")
         else:
             first = min(dates)
             g.created_at = (first if first.tzinfo else first.replace(tzinfo=TAIPEI)).astimezone(timezone.utc)
@@ -376,7 +378,7 @@ def _plan_line(ln: OrderLine, known_skus: set, rejected_skus: set, placeholders:
         ln.errors.append("成交價為負數")
         return
     if ln.date is None:
-        ln.errors.append("交易日期空白")
+        ln.warnings.append("交易日期空白")
     if ln.sku is None:
         ln.placeholder = True
         placeholders.setdefault(NO_SKU_PLACEHOLDER, NO_SKU_NAME)
@@ -601,5 +603,7 @@ def summarize_orders(groups: List[OrderGroup], lines: List[OrderLine]) -> List[s
 
 def _generic_order(msg: str) -> str:
     msg = re.sub(r"^第 \d+ 列：", "", msg)
+    if "1970/01/01" in msg:
+        return msg
     msg = re.sub(r"-?\d+", "N", msg)
     return msg

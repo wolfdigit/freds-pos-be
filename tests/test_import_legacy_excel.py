@@ -205,17 +205,17 @@ def test_dry_run_writes_nothing_and_reports_reasons(tmp_path, db_url):
     assert "庫存地點：QA 總倉 (loc-qa)" in out  # 預設系統地點「公司總倉」
     assert "瑕疵退貨點：QA 退貨品 (loc-qa-def)" in out  # 沒有預設門市時用系統地點「退貨品」
     assert "==== 失敗（不匯入）的列" in out
-    assert "Product_Master 第 7 列 QA-DUP：錯誤：貨號在檔案中重複" in out
+    assert "Product_Master 第 7 列 QA-DUP：ERROR：貨號在檔案中重複" in out
     assert "Shipment_Log(1 列)" in out
 
     rows = _report(report)
     by = {(r["entity"], r["key"]): r for r in rows if r["entity"] != "customers"}
-    assert "條碼空白，改用「00000000」" in by[("products", "QA-SKU-3")]["messages"]
-    assert "品牌空白，改用「無」" in by[("products", "QA-SKU-4")]["messages"]
-    assert "品名空白，改用貨號當品名" in by[("products", "QA-SKU-5")]["messages"]
-    assert "售價（MSRP）空白，設為 0" in by[("products", "QA-SKU-5")]["messages"]
+    assert "WARNING：條碼空白，改用「00000000」" in by[("products", "QA-SKU-3")]["messages"]
+    assert "WARNING：品牌空白，改用「無」" in by[("products", "QA-SKU-4")]["messages"]
+    assert "WARNING：品名空白，改用貨號當品名" in by[("products", "QA-SKU-5")]["messages"]
+    assert "WARNING：售價（MSRP）空白，設為 0" in by[("products", "QA-SKU-5")]["messages"]
     assert by[("products", "QA-SKU-5")]["action"] == "create"
-    assert "貨號在檔案中重複" in by[("products", "QA-DUP")]["messages"]
+    assert "ERROR：貨號在檔案中重複" in by[("products", "QA-DUP")]["messages"]
     assert "數字格式" in by[("products", "12345")]["messages"]
     assert by[("products", "")]["action"] == "reject"  # 空白貨號那列
     assert by[("stock", "QA-SKU-1")]["detail"] == "0 → 7"
@@ -705,4 +705,39 @@ def test_fallback_to_first_store_when_no_default_store(tmp_path, db_url):
         assert orders["PAY-20260301-0001"].branch_name == "B 門市"
         assert orders["PAY-20260301-0004"].branch_name == "B 門市"
         assert orders["PAY-20260301-0002"].branch_name == "官網"
+    engine.dispose()
+
+
+def test_orders_blank_date_defaults_to_epoch_zero_with_warning(tmp_path, db_url):
+    from src.models.checkout import CheckoutOrder
+
+    _add_stores(db_url)
+    xlsx = _workbook(
+        tmp_path / "blank_date.xlsx",
+        products=[_product("QA-SKU-1")],
+        orders=[
+            _txn("PAY-NODATE-0001", 1, "QA-SKU-1", -1, 500, 500, "現金", date=None),
+            _txn("PAY-NODATE-0001", 2, "QA-SKU-1", -1, 500, 500, "現金", date=None),
+        ],
+    )
+    code, out, err, report = _run(
+        db_url, xlsx, "--only", "products,orders", "--execute", stdin_text=_target(db_url) + "\n"
+    )
+    assert code == 0, err
+    assert "orders_created=1" in out
+    assert "沒有交易日期，改用 1970/01/01" in out
+    order_rows = [r for r in _report(report) if r["entity"] == "orders"]
+    assert len(order_rows) == 1
+    assert order_rows[0]["action"] == "create"
+    assert "ERROR：" not in order_rows[0]["messages"]
+    assert "WARNING：沒有交易日期，改用 1970/01/01" in order_rows[0]["messages"]
+    assert "WARNING：第 2 列：交易日期空白" in order_rows[0]["messages"]
+
+    engine = create_engine(db_url)
+    with Session(engine) as db:
+        order = db.scalar(select(CheckoutOrder).where(CheckoutOrder.order_number == "PAY-NODATE-0001"))
+        assert order is not None
+        assert order.created_at.replace(tzinfo=timezone.utc) == datetime(1970, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
+        assert order.created_at.replace(tzinfo=timezone.utc).timestamp() == 0
+        assert order.business_date.isoformat() == "1970-01-01"
     engine.dispose()
