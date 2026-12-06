@@ -176,6 +176,13 @@ Google 用戶端只用 OpenID 的 email（ID token），不要加 Gmail 範圍�
 - `main`：正式站，對應 Vercel Production，使用正式環境的 Supabase 資料庫。
 - `develop`：測試站（staging），對應 `develop` 分支的 Vercel Preview，使用獨立的測試用 Supabase 資料庫。
 
+| 分支 | 環境 | 前端 | 後端 |
+| --- | --- | --- | --- |
+| `main` | 正式站 | https://freds-pos.vercel.app | https://freds-pos-be.vercel.app |
+| `develop` | 測試站 | https://freds-pos-fe-git-develop-fred-s-pos.vercel.app | https://freds-pos-be-git-develop-fred-s-pos.vercel.app |
+
+`develop` 的網址是 Vercel 自動產生的分支網域。`https://freds-pos-fe.vercel.app` 會導向正式站前端。
+
 正式站與測試站可能共用同一個 Supabase pooler 主機，靠 Postgres 帳號 `postgres.<project-ref>` 區分。備份、清空、匯入等腳本會顯示確認用的「帳號@host:port/資料庫名稱」（例如 `postgres.abcd1234fake@db.example.com:5432/postgres`），不會顯示密碼。細節見下方「備份資料」「清空資料」「匯入舊系統資料」。
 
 GitHub 預設分支是 `develop`。一般功能請開 PR 到 `develop`，在測試站驗證後再上線。上線時開一支 `develop` → `main` 的 PR。緊急修正從 `main` 開 `hotfix/*` 分支，PR 合進 `main` 後，務必再把 `main` 合回 `develop`，以免下次上線蓋掉修正。
