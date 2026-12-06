@@ -173,7 +173,7 @@ def _run(db_url, xlsx, *extra, stdin_text="", report=None):
 
 
 def _target(db_url):
-    return db_url[len("sqlite:///"):]
+    return legacy.confirmation_target(db_url)
 
 
 def _counts(db_url):
