@@ -12,6 +12,7 @@ from src.models.checkout import CheckoutOrder
 from src.services.csv_export import sanitize_cell, undo_injection_escape
 from src.services.csv_exports import (
     CUSTOMER_COLUMNS,
+    CROSS_DAY_COLUMNS,
     DAILY_COLUMNS,
     LOG_COLUMNS,
     ORDER_COLUMNS,
@@ -433,7 +434,7 @@ def test_daily_report_matches_report_fields_and_payment_filter(client, google_jw
     )
     table = _rows(day)
     _filename(day, "每日報表")
-    assert table[0] == [*DAILY_COLUMNS, *[label for label, _types in PAYMENT_COLUMNS]]
+    assert table[0] == [*DAILY_COLUMNS, *[label for label, _types in PAYMENT_COLUMNS], *CROSS_DAY_COLUMNS]
     assert len(table) == 2
     columns = _index(table[0])
     row = table[1]
@@ -453,8 +454,13 @@ def test_daily_report_matches_report_fields_and_payment_filter(client, google_jw
         )
     )
     assert len(by_business_day) == 2
-    assert by_business_day[1][_index(by_business_day[0])["日期"]] == "2026-01-15"
-    assert by_business_day[1][_index(by_business_day[0])["營業額"]] == "100"
+    business_columns = _index(by_business_day[0])
+    assert by_business_day[1][business_columns["日期"]] == "2026-01-15"
+    # 今天辦的退貨綁 1/15 的原單，歸屬營業日是 1/15，所以從 1/15 扣掉。
+    assert by_business_day[1][business_columns["營業額"]] == "0"
+    assert by_business_day[1][business_columns["退貨單數"]] == "1"
+    assert by_business_day[1][business_columns["退貨金額"]] == "100"
+    assert by_business_day[1][business_columns["跨日退款單數"]] == "0"
     orders_that_day = _rows(
         client.get(
             "/api/v1/checkout/orders/export",
@@ -462,7 +468,7 @@ def test_daily_report_matches_report_fields_and_payment_filter(client, google_jw
             headers=headers,
         )
     )
-    assert [line[0] for line in orders_that_day[1:]] == [cash_order["orderNumber"]]
+    assert {line[0] for line in orders_that_day[1:]} == {cash_order["orderNumber"], refund.json()["order"]["orderNumber"]}
 
     today = datetime.now(TAIPEI).date()
     start = datetime(today.year, today.month, today.day, tzinfo=TAIPEI)
@@ -479,19 +485,30 @@ def test_daily_report_matches_report_fields_and_payment_filter(client, google_jw
     filtered = _rows(period)
     assert len(filtered) == 2
     current = _index(filtered[0])
-    # The moved cash sale is outside this day. Today's rows are the LINE Pay sale and the cash refund.
-    # paymentMethod keeps revenue on the LINE Pay order, while cash and returns stay whole-day.
+    # The moved cash sale is outside this day, and so is the refund (attributed to 1/15).
+    # Today's totals are the LINE Pay sale only; the refund is listed in the 跨日退款 columns.
     assert filtered[1][current["營業額"]] == "100"
     assert filtered[1][current["訂單數"]] == "1"
     assert filtered[1][current["LINE Pay"]] == "100"
     assert filtered[1][current["現金"]] == "0"
-    assert filtered[1][current["現金流入"]] == "0"
-    assert filtered[1][current["現金流出"]] == "100"
-    assert filtered[1][current["現金淨額"]] == "-100"
-    assert filtered[1][current["退貨件數"]] == "1"
-    assert filtered[1][current["退貨單數"]] == "1"
-    assert filtered[1][current["退貨金額"]] == "100"
+    assert filtered[1][current["現金流出"]] == "0"
+    assert filtered[1][current["退貨單數"]] == "0"
     assert filtered[1][current["門市"]] == "奇可門市"
+    # The LINE Pay filter also applies to the 跨日退款 columns: the cash refund is not shown.
+    assert filtered[1][current["跨日退款單數"]] == "0"
+    unfiltered = _rows(
+        client.get(
+            "/api/v1/checkout/reports/daily/export",
+            params={"businessDate": today.isoformat(), "storeName": "奇可門市"},
+            headers=headers,
+        )
+    )
+    cross = _index(unfiltered[0])
+    assert unfiltered[1][cross["退貨單數"]] == "0"
+    assert unfiltered[1][cross["跨日退款單數"]] == "1"
+    assert unfiltered[1][cross["跨日退款件數"]] == "1"
+    assert unfiltered[1][cross["跨日退款金額"]] == "100"
+    assert unfiltered[1][cross["跨日退款-現金"]] == "-100"
     empty = _rows(
         client.get(
             "/api/v1/checkout/reports/daily/export",
