@@ -5,7 +5,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import Select, and_, func, or_, select
+from sqlalchemy import Select, and_, func, or_, select, update
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -252,23 +252,15 @@ class CustomerService:
         self.db.commit()
         return _to_customer_schema(self._get_by_id_or_raise(customer_id))
 
-    # 硬刪除會員列。未完成的結帳（部分退貨）會回 409。
+    # 硬刪除會員列。先把訂單的 customer_id 清空（與外鍵 ON DELETE SET NULL 相同），
+    # 姓名與電話快照仍保留。SQLite 預設不執行外鍵，所以由服務層一併處理。
     def delete(self, customer_id: str) -> None:
         customer = self._get_by_id_or_raise(customer_id)
-        unfinished_sale = self.db.scalar(
-            select(CheckoutOrder.id)
-            .where(
-                CheckoutOrder.customer_id == customer_id,
-                CheckoutOrder.status == "partially_refunded",
-            )
-            .limit(1)
+        self.db.execute(
+            update(CheckoutOrder)
+            .where(CheckoutOrder.customer_id == customer_id)
+            .values(customer_id=None)
         )
-        if unfinished_sale is not None:
-            raise BusinessException(
-                status_code=409,
-                code=BusinessErrorCode.CUSTOMER_HAS_UNFINISHED_ORDERS,
-                message="此會員仍有未完成的訂單",
-            )
         self.db.delete(customer)
         self.db.commit()
 
