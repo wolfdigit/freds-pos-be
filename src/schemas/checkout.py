@@ -215,6 +215,28 @@ class DailyReportPaymentStat(BaseModel):
     percentage: float
 
 
+class PointsRedemptionItem(BaseModel):
+    """一個用點數折抵賣出的商品。數量與折扣已扣掉同一期間入帳的退貨。"""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    product_id: str = Field(..., alias="productId")
+    sku: str
+    name: str
+    quantity: int
+    discount_amount: int = Field(..., alias="discountAmount")
+
+
+class PointsRedemptionReport(BaseModel):
+    """點數兌換明細。折扣與 totalPointsDiscountAmount 同一算法、同一批訂單。"""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    items: List[PointsRedemptionItem]
+    total_quantity: int = Field(..., alias="totalQuantity")
+    total_discount_amount: int = Field(..., alias="totalDiscountAmount")
+
+
 class DailyReportResponse(BaseModel):
     """GET /checkout/reports/daily：當日加總，不含訂單明細（明細走分頁的 GET /checkout/orders）。"""
 
@@ -234,6 +256,7 @@ class DailyReportResponse(BaseModel):
     total_discount_amount: int = Field(..., alias="totalDiscountAmount")
     total_points_discount_amount: int = Field(..., alias="totalPointsDiscountAmount")
     payment_stats: List[DailyReportPaymentStat] = Field(..., alias="paymentStats")
+    points_redemption: PointsRedemptionReport = Field(..., alias="pointsRedemption")
 
 
 class MonthlyReportResponse(BaseModel):
@@ -255,3 +278,4 @@ class MonthlyReportResponse(BaseModel):
     total_discount_amount: int = Field(..., alias="totalDiscountAmount")
     total_points_discount_amount: int = Field(..., alias="totalPointsDiscountAmount")
     payment_stats: List[DailyReportPaymentStat] = Field(..., alias="paymentStats")
+    points_redemption: PointsRedemptionReport = Field(..., alias="pointsRedemption")
