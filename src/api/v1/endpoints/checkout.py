@@ -1,22 +1,25 @@
 from datetime import date, datetime
 from enum import Enum
-from typing import Optional
+from typing import Annotated, Optional, Tuple
 
-from fastapi import APIRouter, Depends, Header, Path, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, status
+from pydantic import AfterValidator
 from sqlalchemy.orm import Session
 
 from src.api.deps import get_db, require_business_user
+from src.core.timeutil import parse_year_month
 from src.schemas.checkout import (
     CheckoutOrder,
     CheckoutOrderSearchResponse,
     CheckoutReceipt,
     CreateOrderRequest,
     DailyReportResponse,
+    MonthlyReportResponse,
     OrderStatus,
     UpdateOrderPaymentsRequest,
 )
 from src.services.checkout_service import CheckoutService
-from src.services.csv_exports import export_daily_report, export_orders
+from src.services.csv_exports import export_daily_report, export_monthly_report, export_orders
 
 router = APIRouter()
 
@@ -37,6 +40,43 @@ class PaymentMethodQuery(str, Enum):
     credit_card_online = "credit_card_online"
     line_pay = "line_pay"
     cod = "cod"
+
+
+def _require_month(value: str) -> str:
+    try:
+        parse_year_month(value)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return value.strip()
+
+
+def _optional_month(value: Optional[str]) -> Optional[str]:
+    if value is None or not str(value).strip():
+        return None
+    return _require_month(value)
+
+
+def _valid_month(value: str) -> str:
+    parse_year_month(value)
+    return value.strip()
+
+
+YearMonth = Annotated[str, AfterValidator(_valid_month)]
+
+
+def _intersect_month(
+    month: Optional[str],
+    date_from: Optional[date],
+    date_to: Optional[date],
+) -> Tuple[Optional[date], Optional[date]]:
+    """month=YYYY-MM 與 businessDateFrom/To 取交集（兩端都含）。"""
+    start, end = date_from, date_to
+    checked = _optional_month(month)
+    if checked:
+        first, last = parse_year_month(checked)
+        start = first if start is None else max(start, first)
+        end = last if end is None else min(end, last)
+    return start, end
 
 
 @router.post(
@@ -77,6 +117,18 @@ def search_checkout_orders(
         None,
         description="Taipei business day (YYYY-MM-DD): createdAt in [00:00 Asia/Taipei, next day 00:00 Asia/Taipei). Combines with startDate/endDate (AND).",
     ),
+    businessDateFrom: Optional[date] = Query(
+        None,
+        description="Inclusive start of a Taipei business-date range. Combines with businessDate, month, and startDate/endDate (AND).",
+    ),
+    businessDateTo: Optional[date] = Query(
+        None,
+        description="Inclusive end of a Taipei business-date range.",
+    ),
+    month: Optional[YearMonth] = Query(
+        None,
+        description="Taipei calendar month (YYYY-MM). Equivalent to businessDateFrom/To covering that month; intersects if those are also sent.",
+    ),
     minAmount: Optional[int] = Query(None),
     maxAmount: Optional[int] = Query(None),
     status_filter: Optional[OrderStatusQuery] = Query(None, alias="status"),
@@ -94,6 +146,7 @@ def search_checkout_orders(
     _user=Depends(require_business_user),
 ) -> CheckoutOrderSearchResponse:
     status_value = status_filter.value if status_filter is not None else None
+    date_from, date_to = _intersect_month(month, businessDateFrom, businessDateTo)
     return CheckoutService(db).search(
         customer_id=customerId,
         order_number=orderNumber,
@@ -109,6 +162,8 @@ def search_checkout_orders(
         page_size=pageSize,
         store_name=storeName,
         business_date=businessDate,
+        business_date_from=date_from,
+        business_date_to=date_to,
         payment_method=paymentMethod.value if paymentMethod is not None else None,
     )
 
@@ -129,6 +184,18 @@ def export_checkout_orders(
         None,
         description="Taipei business day (YYYY-MM-DD). Same as GET /checkout/orders.",
     ),
+    businessDateFrom: Optional[date] = Query(
+        None,
+        description="Inclusive start of a Taipei business-date range. Same as GET /checkout/orders.",
+    ),
+    businessDateTo: Optional[date] = Query(
+        None,
+        description="Inclusive end of a Taipei business-date range. Same as GET /checkout/orders.",
+    ),
+    month: Optional[YearMonth] = Query(
+        None,
+        description="Taipei calendar month (YYYY-MM). Same as GET /checkout/orders.",
+    ),
     minAmount: Optional[int] = Query(None),
     maxAmount: Optional[int] = Query(None),
     status_filter: Optional[OrderStatusQuery] = Query(None, alias="status"),
@@ -142,6 +209,7 @@ def export_checkout_orders(
 ):
     """Same filters as GET /checkout/orders. page, pageSize, limit, offset and cursor are ignored."""
     status_value = status_filter.value if status_filter is not None else None
+    date_from, date_to = _intersect_month(month, businessDateFrom, businessDateTo)
     return export_orders(
         db,
         detail=detail,
@@ -153,6 +221,8 @@ def export_checkout_orders(
         start_date=startDate,
         end_date=endDate,
         business_date=businessDate,
+        business_date_from=date_from,
+        business_date_to=date_to,
         min_amount=minAmount,
         max_amount=maxAmount,
         status=status_value,
@@ -248,6 +318,101 @@ def export_daily_summary(
         start_date=startDate,
         end_date=endDate,
         business_date=businessDate,
+        min_amount=minAmount,
+        max_amount=maxAmount,
+        status=status_value,
+        store_name=storeName,
+    )
+
+
+@router.get(
+    "/reports/monthly",
+    response_model=MonthlyReportResponse,
+    response_model_by_alias=True,
+    summary="Monthly report totals for one Taipei calendar month",
+)
+def get_monthly_report(
+    customerId: Optional[str] = Query(None),
+    orderNumber: Optional[str] = Query(None),
+    productId: Optional[str] = Query(None),
+    keyword: Optional[str] = Query(None),
+    productKeyword: Optional[str] = Query(None),
+    startDate: Optional[datetime] = Query(None),
+    endDate: Optional[datetime] = Query(None),
+    month: YearMonth = Query(
+        ...,
+        description="Taipei calendar month (YYYY-MM). Inclusive from the 1st to the last day, using the same day bounds as GET /checkout/orders.",
+    ),
+    minAmount: Optional[int] = Query(None),
+    maxAmount: Optional[int] = Query(None),
+    status_filter: Optional[OrderStatusQuery] = Query(None, alias="status"),
+    storeName: Optional[str] = Query(None),
+    paymentMethod: Optional[PaymentMethodQuery] = Query(
+        None,
+        description="Same filter as the daily report. Revenue, order count, sold quantity, discounts and payment totals use orders with this tender; returns and cash stay whole-month.",
+    ),
+    db: Session = Depends(get_db),
+    _user=Depends(require_business_user),
+) -> MonthlyReportResponse:
+    """SQL 加總的當月報表。訂單明細請用 GET /checkout/orders?month=&page=&pageSize=。"""
+    status_value = status_filter.value if status_filter is not None else None
+    return CheckoutService(db).monthly_report(
+        month=_require_month(month),
+        payment_method=paymentMethod.value if paymentMethod is not None else None,
+        customer_id=customerId,
+        order_number=orderNumber,
+        product_id=productId,
+        keyword=keyword,
+        product_keyword=productKeyword,
+        start_date=startDate,
+        end_date=endDate,
+        min_amount=minAmount,
+        max_amount=maxAmount,
+        status=status_value,
+        store_name=storeName,
+    )
+
+
+@router.get(
+    "/reports/monthly/export",
+    summary="Export the monthly report summary as CSV",
+)
+def export_monthly_summary(
+    customerId: Optional[str] = Query(None),
+    orderNumber: Optional[str] = Query(None),
+    productId: Optional[str] = Query(None),
+    keyword: Optional[str] = Query(None),
+    productKeyword: Optional[str] = Query(None),
+    startDate: Optional[datetime] = Query(None),
+    endDate: Optional[datetime] = Query(None),
+    month: YearMonth = Query(
+        ...,
+        description="Taipei calendar month (YYYY-MM). Emits one summary row for that month, even when it has no orders.",
+    ),
+    minAmount: Optional[int] = Query(None),
+    maxAmount: Optional[int] = Query(None),
+    status_filter: Optional[OrderStatusQuery] = Query(None, alias="status"),
+    storeName: Optional[str] = Query(None),
+    paymentMethod: Optional[PaymentMethodQuery] = Query(
+        None,
+        description="Same filter as the reports page. Revenue uses orders with this tender; returns and cash stay whole-period.",
+    ),
+    db: Session = Depends(get_db),
+    _user=Depends(require_business_user),
+):
+    """One monthly summary row, same columns as the daily report CSV. Date column is YYYY-MM."""
+    status_value = status_filter.value if status_filter is not None else None
+    return export_monthly_report(
+        db,
+        month=_require_month(month),
+        payment_method=paymentMethod.value if paymentMethod is not None else None,
+        customer_id=customerId,
+        order_number=orderNumber,
+        product_id=productId,
+        keyword=keyword,
+        product_keyword=productKeyword,
+        start_date=startDate,
+        end_date=endDate,
         min_amount=minAmount,
         max_amount=maxAmount,
         status=status_value,
