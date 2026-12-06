@@ -271,6 +271,7 @@ def test_order_list_month_and_business_date_range(client, google_jwks):
 
 def test_monthly_csv_one_summary_row(client, google_jwks):
     from tests.test_csv_exports import DAILY_COLUMNS, PAYMENT_COLUMNS, _filename, _index, _rows
+    from src.services.csv_exports import CROSS_MONTH_COLUMNS
 
     headers, token = _ready(client, google_jwks)
     _seed(client, headers, token)
@@ -281,7 +282,7 @@ def test_monthly_csv_one_summary_row(client, google_jwks):
     )
     table = _rows(response)
     _filename(response, "每月報表")
-    assert table[0] == [*DAILY_COLUMNS, *[label for label, _types in PAYMENT_COLUMNS]]
+    assert table[0] == [*DAILY_COLUMNS, *[label for label, _types in PAYMENT_COLUMNS], *CROSS_MONTH_COLUMNS]
     assert len(table) == 2
     columns = _index(table[0])
     row = table[1]

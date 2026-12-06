@@ -115,26 +115,46 @@ def search_checkout_orders(
     endDate: Optional[datetime] = Query(None),
     businessDate: Optional[date] = Query(
         None,
-        description="Taipei business day (YYYY-MM-DD): createdAt in [00:00 Asia/Taipei, next day 00:00 Asia/Taipei). Combines with startDate/endDate (AND).",
+        description="Attributed Taipei business day (YYYY-MM-DD), matched on the order's businessDate. A return is attributed to its original order's day (or the staff-entered date when unlinked). Combines with startDate/endDate (AND).",
     ),
     businessDateFrom: Optional[date] = Query(
         None,
-        description="Inclusive start of a Taipei business-date range. Combines with businessDate, month, and startDate/endDate (AND).",
+        description="Inclusive start of an attributed business-date range (businessDate column). Combines with businessDate, month, and startDate/endDate (AND).",
     ),
     businessDateTo: Optional[date] = Query(
         None,
-        description="Inclusive end of a Taipei business-date range.",
+        description="Inclusive end of an attributed business-date range (businessDate column).",
     ),
     month: Optional[YearMonth] = Query(
         None,
-        description="Taipei calendar month (YYYY-MM). Equivalent to businessDateFrom/To covering that month; intersects if those are also sent.",
+        description="Attributed Taipei calendar month (YYYY-MM). Equivalent to businessDateFrom/To covering that month; intersects if those are also sent.",
+    ),
+    processedDate: Optional[date] = Query(
+        None,
+        description="Processing day (YYYY-MM-DD): createdAt in [00:00 Asia/Taipei, next day 00:00 Asia/Taipei).",
+    ),
+    processedMonth: Optional[YearMonth] = Query(
+        None,
+        description="Processing month (YYYY-MM) by createdAt in Asia/Taipei. Intersects with processedDate if both are sent.",
+    ),
+    crossPeriod: bool = Query(
+        False,
+        description=(
+            "Reports' 跨日／跨月退款 details: only return orders processed in processedDate/processedMonth "
+            "whose businessDate falls outside that period. Requires processedDate or processedMonth. "
+            "storeName then matches the processing store (branchId)."
+        ),
     ),
     minAmount: Optional[int] = Query(None),
     maxAmount: Optional[int] = Query(None),
     status_filter: Optional[OrderStatusQuery] = Query(None, alias="status"),
     storeName: Optional[str] = Query(
         None,
-        description="Only orders checked out at this store (branchId). Blank = all stores. Unknown store = 404 STORE_NOT_FOUND",
+        description=(
+            "Only orders attributed to this store: a return linked to an original order counts to the original's store; "
+            "everything else to the store it was checked out at (branchId). With crossPeriod=true, the processing store. "
+            "Blank = all stores. Unknown store = 404 STORE_NOT_FOUND"
+        ),
     ),
     paymentMethod: Optional[PaymentMethodQuery] = Query(
         None,
@@ -147,6 +167,9 @@ def search_checkout_orders(
 ) -> CheckoutOrderSearchResponse:
     status_value = status_filter.value if status_filter is not None else None
     date_from, date_to = _intersect_month(month, businessDateFrom, businessDateTo)
+    processed_from, processed_to = _intersect_month(processedMonth, processedDate, processedDate)
+    if crossPeriod and (processed_from is None or processed_to is None):
+        raise HTTPException(status_code=422, detail="crossPeriod requires processedDate or processedMonth")
     return CheckoutService(db).search(
         customer_id=customerId,
         order_number=orderNumber,
@@ -165,6 +188,9 @@ def search_checkout_orders(
         business_date_from=date_from,
         business_date_to=date_to,
         payment_method=paymentMethod.value if paymentMethod is not None else None,
+        processed_from=processed_from,
+        processed_to=processed_to,
+        cross_period=crossPeriod,
     )
 
 

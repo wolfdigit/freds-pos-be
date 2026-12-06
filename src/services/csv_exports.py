@@ -14,7 +14,13 @@ from src.models.product import Product
 from src.models.system import StoreBranch
 from src.schemas.customer import VipTier
 from src.core.timeutil import parse_year_month
-from src.services.checkout_service import CheckoutService, DailySummaryRow, _points_discount_for_line, _sum_summary_rows
+from src.services.checkout_service import (
+    CheckoutService,
+    CrossPeriodRow,
+    DailySummaryRow,
+    _points_discount_for_line,
+    _sum_summary_rows,
+)
 from src.services.csv_export import csv_response, format_taipei, iter_csv
 from src.services.customer_service import VIP_TIER_NAME_MAP, CustomerService
 from src.services.inventory_service import InventoryService, ensure_locations
@@ -128,6 +134,19 @@ PAYMENT_COLUMNS = [
     ("LINE Pay", ("line_pay",)),
     ("貨到付款", ("cod",)),
 ]
+# 跨日／跨月退款：本期辦理、歸屬營業日在本期外的退貨單。不在上面的加總裡，另外列在最後。
+# 付款欄是付款列加總（退款為負數）。門市篩選用辦理門市。
+def cross_period_columns(prefix: str) -> list[str]:
+    return [
+        f"{prefix}單數",
+        f"{prefix}件數",
+        f"{prefix}金額",
+        *[f"{prefix}-{label}" for label, _types in PAYMENT_COLUMNS],
+    ]
+
+
+CROSS_DAY_COLUMNS = cross_period_columns("跨日退款")
+CROSS_MONTH_COLUMNS = cross_period_columns("跨月退款")
 CUSTOMER_COLUMNS = [
     "姓名",
     "電話",
@@ -554,10 +573,27 @@ def _daily_row(row: DailySummaryRow) -> list:
     ]
 
 
+def _cross_cells(cross: Optional[CrossPeriodRow]) -> list:
+    if cross is None:
+        cross = CrossPeriodRow()
+    amounts = cross.payments or {}
+    return [
+        cross.count,
+        cross.returned_qty,
+        cross.refund_amount,
+        *[sum(amounts.get(payment_type, 0) for payment_type in types) for _label, types in PAYMENT_COLUMNS],
+    ]
+
+
 def export_daily_report(db: Session, *, payment_method: Optional[str], **filters):
-    rows = CheckoutService(db).daily_summary_rows(payment_method=payment_method, **filters)
-    header = [*DAILY_COLUMNS, *[label for label, _types in PAYMENT_COLUMNS]]
-    return csv_response(iter_csv(header, (_daily_row(row) for row in rows)), "每日報表")
+    service = CheckoutService(db)
+    rows = service.daily_summary_rows(payment_method=payment_method, **filters)
+    cross = service.cross_day_refunds_by_day([row.day for row in rows], payment_method=payment_method, **filters)
+    header = [*DAILY_COLUMNS, *[label for label, _types in PAYMENT_COLUMNS], *CROSS_DAY_COLUMNS]
+    return csv_response(
+        iter_csv(header, ([*_daily_row(row), *_cross_cells(cross.get(row.day))] for row in rows)),
+        "每日報表",
+    )
 
 
 def _monthly_row(month: str, row: DailySummaryRow) -> list:
@@ -568,14 +604,15 @@ def _monthly_row(month: str, row: DailySummaryRow) -> list:
 
 def export_monthly_report(db: Session, *, month: str, payment_method: Optional[str], **filters):
     first, last = parse_year_month(month)
-    rows = CheckoutService(db).daily_summary_rows(
-        payment_method=payment_method,
-        **{**filters, "business_date": None, "business_date_from": first, "business_date_to": last},
-    )
+    service = CheckoutService(db)
+    scoped = {**filters, "business_date": None, "business_date_from": first, "business_date_to": last}
+    rows = service.daily_summary_rows(payment_method=payment_method, **scoped)
     store_label = (filters.get("store_name") or "").strip() or "全部門市"
     row = _sum_summary_rows(rows, store_label=store_label, day=first)
-    header = [*DAILY_COLUMNS, *[label for label, _types in PAYMENT_COLUMNS]]
-    return csv_response(iter_csv(header, [_monthly_row(f"{first.year:04d}-{first.month:02d}", row)]), "每月報表")
+    cross = service.cross_period_refunds(first, last, payment_method=payment_method, **scoped)
+    header = [*DAILY_COLUMNS, *[label for label, _types in PAYMENT_COLUMNS], *CROSS_MONTH_COLUMNS]
+    cells = [*_monthly_row(f"{first.year:04d}-{first.month:02d}", row), *_cross_cells(cross)]
+    return csv_response(iter_csv(header, [cells]), "每月報表")
 
 
 def _customer_order_stats(db: Session, customer_ids: Sequence[str]) -> dict:

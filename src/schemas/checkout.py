@@ -23,6 +23,14 @@ class OrderStatus(str, Enum):
     REFUNDED = "refunded"
 
 
+class OrderKind(str, Enum):
+    """依品項內容分類：全部是負數量 = 退貨；有任何正數量 = 銷售或換貨（同時有負數量列 = 換貨）。"""
+
+    SALE = "sale"
+    RETURN = "return"
+    EXCHANGE = "exchange"
+
+
 class BranchId(str, Enum):
     STORE = "branch-store"
     ONLINE = "branch-online"
@@ -106,6 +114,11 @@ class CheckoutOrder(BaseModel):
     cashier_id: str = Field(..., alias="cashierId")
     cashier_name: str = Field(..., alias="cashierName")
     status: OrderStatus
+    # 單據類型（依品項內容）：sale / return / exchange。
+    kind: OrderKind = OrderKind.SALE
+    # 歸屬營業日（台北）。退貨單是原單的營業日（未綁原單時為店員填的日期），其他單是結帳當天。
+    # 實際辦理日 = createdAt 的台北日期。
+    business_date: Optional[date] = Field(None, alias="businessDate")
     customer_id: Optional[str] = Field(None, alias="customerId")
     customer_name: Optional[str] = Field(None, alias="customerName")
     customer_phone: Optional[str] = Field(None, alias="customerPhone")
@@ -169,6 +182,9 @@ class CreateOrderRequest(BaseModel):
     shipping_fee: int = Field(..., alias="shippingFee", ge=0)
     payments: List[PaymentTender] = Field(..., min_length=1)
     note: str = ""
+    # 未綁原單的退貨（整張只有負數量列）由店員填的歸屬營業日，不填 = 今天（台北）。
+    # 有綁原單的退貨一律用原單的營業日；銷售與換貨一律是今天，這兩種情況會忽略此欄位。
+    business_date: Optional[date] = Field(None, alias="businessDate")
 
 
 class UpdatePaymentLine(BaseModel):
@@ -215,6 +231,22 @@ class DailyReportPaymentStat(BaseModel):
     percentage: float
 
 
+class CrossPeriodRefunds(BaseModel):
+    """本期辦理、但歸屬營業日不在本期的退貨單（日報 = 跨日退款，月報 = 跨月退款）。
+
+    不計入本期加總（已從原單那天／那個月扣掉），只另外列示。門市篩選用辦理門市（branchId）。
+    """
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    count: int = 0
+    returned_quantity: int = Field(0, alias="returnedQuantity")
+    # 退款金額（正數）。運費不退，所以等於退貨列小計的絕對值。
+    refund_amount: int = Field(0, alias="refundAmount")
+    # 依付款方式：totalAmount 為付款列加總（退款為負數），count 為付款列數。
+    payment_stats: List[DailyReportPaymentStat] = Field(default_factory=list, alias="paymentStats")
+
+
 class DailyReportResponse(BaseModel):
     """GET /checkout/reports/daily：當日加總，不含訂單明細（明細走分頁的 GET /checkout/orders）。"""
 
@@ -234,6 +266,7 @@ class DailyReportResponse(BaseModel):
     total_discount_amount: int = Field(..., alias="totalDiscountAmount")
     total_points_discount_amount: int = Field(..., alias="totalPointsDiscountAmount")
     payment_stats: List[DailyReportPaymentStat] = Field(..., alias="paymentStats")
+    cross_period_refunds: CrossPeriodRefunds = Field(default_factory=CrossPeriodRefunds, alias="crossPeriodRefunds")
 
 
 class MonthlyReportResponse(BaseModel):
@@ -255,3 +288,4 @@ class MonthlyReportResponse(BaseModel):
     total_discount_amount: int = Field(..., alias="totalDiscountAmount")
     total_points_discount_amount: int = Field(..., alias="totalPointsDiscountAmount")
     payment_stats: List[DailyReportPaymentStat] = Field(..., alias="paymentStats")
+    cross_period_refunds: CrossPeriodRefunds = Field(default_factory=CrossPeriodRefunds, alias="crossPeriodRefunds")
