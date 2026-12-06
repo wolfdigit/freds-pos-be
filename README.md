@@ -214,11 +214,33 @@ alembic upgrade head --sql
 alembic downgrade -1
 ```
 
+## 備份資料（`scripts/backup_db.py`）
+
+把目前的資料庫做成一份備份，不會改任何資料。連線字串優先順序與 `clear_db.py` 相同（`--url` ＞ `--env-file` ＞ 環境變數 ＞ `.env`）。畫面會顯示確認用的「帳號@host:port/資料庫名稱」（例如 `postgres.abcd1234fake@db.example.com:5432/postgres`），不會顯示密碼。正式與測試站若共用同一個 pooler 主機，會靠帳號（Supabase 為 `postgres.<project-ref>`）區分。
+
+PostgreSQL 使用 `pg_dump` 自訂格式（`-Fc --no-owner --no-privileges`），預設寫到 `backups/freds-pos-<資料庫或帳號>-YYYYMMDD-HHMM.dump`（台北時間）。可用 `--output` 指定路徑。`backups/` 已列入 `.gitignore`。SQLite 則複製資料庫檔（副檔名 `.db`）。
+
+Supabase 的 transaction pooler（埠 `6543`）無法可靠執行 `pg_dump`，腳本會直接結束，請改用 session pooler（埠 `5432`）或直連。`pg_dump` 主要版本比伺服器舊、或系統找不到 `pg_dump` 時也會結束並說明原因。
+
+備份是唯讀操作：在終端機會先顯示目標，按 Enter 後才執行（Ctrl-C 可取消）；加上 `--yes`、或非終端機（例如腳本、測試）會直接開始。
+
+還原會先清掉目標庫既有物件，請只對可丟棄的資料庫執行。指令裡不要寫入密碼：
+
+```bash
+# 備份（本機或 session pooler / 直連）
+python scripts/backup_db.py --env-file .env.local
+python scripts/backup_db.py --url postgresql://USER@127.0.0.1:5432/freds_pos --yes
+python scripts/backup_db.py --output /tmp/freds.dump --yes
+
+# 還原到可丟棄的資料庫
+pg_restore --no-owner --clean -d postgresql://USER@127.0.0.1:5432/freds_pos backups/freds-pos-example-20260102-1530.dump
+```
+
 ## 清空資料（`scripts/clear_db.py`）
 
 這個指令會清空資料庫裡的營運資料，**永遠保留** `oauth_account`（Google 登入白名單／帳號）與 `alembic_version`（migration 版本）。可以用 `--only` 或互動選單只清一部分；沒指定範圍時，在終端機會出現選單，非 TTY（例如管線）則預設清全部，避免卡住。清空門市或據點後，需要重新建立才能繼續結帳。
 
-預設是試跑，不會刪除任何資料。真正刪除時必須加上 `--execute`，並手動輸入畫面顯示的「host/資料庫名稱」確認。沒有略過確認的開關；無法輸入確認字串時會安全中止。畫面與紀錄不會顯示資料庫密碼。
+預設是試跑，不會刪除任何資料。真正刪除時必須加上 `--execute`，並手動輸入畫面顯示的「帳號@host:port/資料庫名稱」（例如 `postgres.abcd1234fake@db.example.com:6543/postgres`）確認。正式與測試站若共用同一個 pooler 主機，會靠帳號（Supabase 為 `postgres.<project-ref>`）區分。沒有略過確認的開關；無法輸入確認字串時會安全中止。畫面與紀錄不會顯示資料庫密碼。
 
 可選範圍：
 
@@ -266,7 +288,7 @@ python scripts/clear_db.py --url postgresql://USER@127.0.0.1:5432/freds_pos --al
 
 不匯入預購、進貨、`User_Master` 帳號、設定與點數；不會建立門市或庫存地點，也不會改門市商品清單。請先建好門市（預設門市與「官網」）與庫存地點再匯入。
 
-預設是試跑：印出匯總報告（各類新增／更新／不變／拒絕筆數、拒絕原因與提醒的統計，並逐列列出失敗的列），同時寫一份逐列報告 CSV（`--report`，預設 `legacy_import_report_時間.csv`，含所有提醒），不寫入資料。加上 `--show-warnings` 會在畫面上也逐列列出有提醒的列。加上 `--execute` 才會寫入，必須手動輸入畫面顯示的「host/資料庫名稱」確認，全部在同一個交易裡完成，失敗就整批復原，完成後再印一次匯入結果。有被拒絕的列時，`--execute` 預設不寫入；看過報告、確定要略過那些列，再加上 `--allow-rejects`。
+預設是試跑：印出匯總報告（各類新增／更新／不變／拒絕筆數、拒絕原因與提醒的統計，並逐列列出失敗的列），同時寫一份逐列報告 CSV（`--report`，預設 `legacy_import_report_時間.csv`，含所有提醒），不寫入資料。加上 `--show-warnings` 會在畫面上也逐列列出有提醒的列。加上 `--execute` 才會寫入，必須手動輸入畫面顯示的「帳號@host:port/資料庫名稱」（例如 `postgres.abcd1234fake@db.example.com:6543/postgres`）確認。正式與測試站若共用同一個 pooler 主機，會靠帳號（Supabase 為 `postgres.<project-ref>`）區分。全部在同一個交易裡完成，失敗就整批復原，完成後再印一次匯入結果。有被拒絕的列時，`--execute` 預設不寫入；看過報告、確定要略過那些列，再加上 `--allow-rejects`。
 
 其他選項：`--only products,stock,defects,customers,orders`（只匯入部分）、`--online-store 名稱`、`--vip-price-column none|Price_A_Std|Price_A_Bulk|Price_B`（預設不寫 VIP 價）、`--default-brand`、`--default-barcode`、`--operator 名稱`。連線字串的優先順序與 `clear_db.py` 相同（`--url` ＞ `--env-file` ＞ 環境變數 ＞ `.env`），畫面與紀錄不會顯示資料庫密碼。報告裡的手機只顯示末三碼。
 

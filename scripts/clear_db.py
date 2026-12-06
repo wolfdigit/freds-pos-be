@@ -2,7 +2,7 @@
 """清空 Fred's POS 資料庫資料，只保留登入帳號與 migration 版本。
 
 預設是試跑（dry-run）：只列出會保留／清空的資料表與列數，不會刪除任何資料。
-加上 --execute 才會真正刪除，而且必須手動輸入畫面顯示的「host/資料庫名稱」確認。
+加上 --execute 才會真正刪除，而且必須手動輸入畫面顯示的「帳號@host:port/資料庫名稱」確認（例如 postgres.abcd1234fake@db.example.com:6543/postgres）。
 無法提供確認字串時（例如空的 stdin）會安全中止，不會刪除資料。沒有略過確認的開關。
 
 會永遠保留：
@@ -157,7 +157,14 @@ def redact_database_url(url: URL | str) -> str:
 
 
 def confirmation_target(url: URL | str) -> str:
-    """Host/database name the operator must type. Never includes a password."""
+    """Operator-typed target that identifies the database. Never includes a password.
+
+    PostgreSQL (including Supabase pooler URLs that share a host) uses
+    ``user@host:port/dbname``. The username is URL-decoded, so
+    ``postgres.abcd1234fake`` can tell prod and staging apart even when the
+    ingress host is the same. A missing user or port is omitted. SQLite keeps
+    the existing path (or ``sqlite`` when there is no database name).
+    """
     parsed = make_url(url) if isinstance(url, str) else url
     database = parsed.database or ""
     if parsed.get_backend_name() == "sqlite":
@@ -165,7 +172,10 @@ def confirmation_target(url: URL | str) -> str:
     host = parsed.host or "local"
     if parsed.port and parsed.host:
         host = f"{parsed.host}:{parsed.port}"
-    return f"{host}/{database}"
+    target = f"{host}/{database}"
+    if parsed.username:
+        target = f"{parsed.username}@{target}"
+    return target
 
 
 def parse_only_values(values: Sequence[str]) -> list[str]:
