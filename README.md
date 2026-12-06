@@ -214,6 +214,28 @@ alembic upgrade head --sql
 alembic downgrade -1
 ```
 
+## 備份資料（`scripts/backup_db.py`）
+
+把目前的資料庫做成一份備份，不會改任何資料。連線字串優先順序與 `clear_db.py` 相同（`--url` ＞ `--env-file` ＞ 環境變數 ＞ `.env`）。畫面會顯示確認用的「帳號@host:port/資料庫名稱」（例如 `postgres.abcd1234fake@db.example.com:5432/postgres`），不會顯示密碼。正式與測試站若共用同一個 pooler 主機，會靠帳號（Supabase 為 `postgres.<project-ref>`）區分。
+
+PostgreSQL 使用 `pg_dump` 自訂格式（`-Fc --no-owner --no-privileges`），預設寫到 `backups/freds-pos-<資料庫或帳號>-YYYYMMDD-HHMM.dump`（台北時間）。可用 `--output` 指定路徑。`backups/` 已列入 `.gitignore`。SQLite 則複製資料庫檔（副檔名 `.db`）。
+
+Supabase 的 transaction pooler（埠 `6543`）無法可靠執行 `pg_dump`，腳本會直接結束，請改用 session pooler（埠 `5432`）或直連。`pg_dump` 主要版本比伺服器舊、或系統找不到 `pg_dump` 時也會結束並說明原因。
+
+備份是唯讀操作：在終端機會先顯示目標，按 Enter 後才執行（Ctrl-C 可取消）；加上 `--yes`、或非終端機（例如腳本、測試）會直接開始。
+
+還原會先清掉目標庫既有物件，請只對可丟棄的資料庫執行。指令裡不要寫入密碼：
+
+```bash
+# 備份（本機或 session pooler / 直連）
+python scripts/backup_db.py --env-file .env.local
+python scripts/backup_db.py --url postgresql://USER@127.0.0.1:5432/freds_pos --yes
+python scripts/backup_db.py --output /tmp/freds.dump --yes
+
+# 還原到可丟棄的資料庫
+pg_restore --no-owner --clean -d postgresql://USER@127.0.0.1:5432/freds_pos backups/freds-pos-example-20260102-1530.dump
+```
+
 ## 清空資料（`scripts/clear_db.py`）
 
 這個指令會清空資料庫裡的營運資料，**永遠保留** `oauth_account`（Google 登入白名單／帳號）與 `alembic_version`（migration 版本）。可以用 `--only` 或互動選單只清一部分；沒指定範圍時，在終端機會出現選單，非 TTY（例如管線）則預設清全部，避免卡住。清空門市或據點後，需要重新建立才能繼續結帳。
