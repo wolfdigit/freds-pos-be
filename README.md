@@ -218,7 +218,7 @@ alembic downgrade -1
 
 這個指令會清空資料庫裡的營運資料，**永遠保留** `oauth_account`（Google 登入白名單／帳號）與 `alembic_version`（migration 版本）。可以用 `--only` 或互動選單只清一部分；沒指定範圍時，在終端機會出現選單，非 TTY（例如管線）則預設清全部，避免卡住。清空門市或據點後，需要重新建立才能繼續結帳。
 
-預設是試跑，不會刪除任何資料。真正刪除時必須加上 `--execute`，並手動輸入畫面顯示的「host/資料庫名稱」確認。沒有略過確認的開關；無法輸入確認字串時會安全中止。畫面與紀錄不會顯示資料庫密碼。
+預設是試跑，不會刪除任何資料。真正刪除時必須加上 `--execute`，並手動輸入畫面顯示的「帳號@host:port/資料庫名稱」（例如 `postgres.abcd1234fake@db.example.com:6543/postgres`）確認。正式與測試站若共用同一個 pooler 主機，會靠帳號（Supabase 為 `postgres.<project-ref>`）區分。沒有略過確認的開關；無法輸入確認字串時會安全中止。畫面與紀錄不會顯示資料庫密碼。
 
 可選範圍：
 
@@ -266,7 +266,7 @@ python scripts/clear_db.py --url postgresql://USER@127.0.0.1:5432/freds_pos --al
 
 不匯入預購、進貨、`User_Master` 帳號、設定與點數；不會建立門市或庫存地點，也不會改門市商品清單。請先建好門市（預設門市與「官網」）與庫存地點再匯入。
 
-預設是試跑：印出匯總報告（各類新增／更新／不變／拒絕筆數、拒絕原因與提醒的統計，並逐列列出失敗的列），同時寫一份逐列報告 CSV（`--report`，預設 `legacy_import_report_時間.csv`，含所有提醒），不寫入資料。加上 `--show-warnings` 會在畫面上也逐列列出有提醒的列。加上 `--execute` 才會寫入，必須手動輸入畫面顯示的「host/資料庫名稱」確認，全部在同一個交易裡完成，失敗就整批復原，完成後再印一次匯入結果。有被拒絕的列時，`--execute` 預設不寫入；看過報告、確定要略過那些列，再加上 `--allow-rejects`。
+預設是試跑：印出匯總報告（各類新增／更新／不變／拒絕筆數、拒絕原因與提醒的統計，並逐列列出失敗的列），同時寫一份逐列報告 CSV（`--report`，預設 `legacy_import_report_時間.csv`，含所有提醒），不寫入資料。加上 `--show-warnings` 會在畫面上也逐列列出有提醒的列。加上 `--execute` 才會寫入，必須手動輸入畫面顯示的「帳號@host:port/資料庫名稱」（例如 `postgres.abcd1234fake@db.example.com:6543/postgres`）確認。正式與測試站若共用同一個 pooler 主機，會靠帳號（Supabase 為 `postgres.<project-ref>`）區分。全部在同一個交易裡完成，失敗就整批復原，完成後再印一次匯入結果。有被拒絕的列時，`--execute` 預設不寫入；看過報告、確定要略過那些列，再加上 `--allow-rejects`。
 
 其他選項：`--only products,stock,defects,customers,orders`（只匯入部分）、`--online-store 名稱`、`--vip-price-column none|Price_A_Std|Price_A_Bulk|Price_B`（預設不寫 VIP 價）、`--default-brand`、`--default-barcode`、`--operator 名稱`。連線字串的優先順序與 `clear_db.py` 相同（`--url` ＞ `--env-file` ＞ 環境變數 ＞ `.env`），畫面與紀錄不會顯示資料庫密碼。報告裡的手機只顯示末三碼。
 

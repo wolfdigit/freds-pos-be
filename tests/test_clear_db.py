@@ -393,7 +393,50 @@ def test_redact_database_url_hides_password():
     assert "freds" in redacted
     target = clear_db.confirmation_target("postgresql://user:super-secret@127.0.0.1:5432/freds")
     assert "super-secret" not in target
-    assert target == "127.0.0.1:5432/freds"
+    assert target == "user@127.0.0.1:5432/freds"
+
+
+def test_confirmation_target_includes_username_and_hides_password():
+    # Fake Supabase-style pooler URLs that share host/port/dbname and differ only by user.
+    prod = (
+        "postgresql://postgres.abcd1234fake:super-secret@"
+        "aws-0-ap-southeast-1.pooler.supabase.com:6543/postgres"
+    )
+    staging = (
+        "postgresql://postgres.efgh5678fake:super-secret@"
+        "aws-0-ap-southeast-1.pooler.supabase.com:6543/postgres"
+    )
+    prod_target = clear_db.confirmation_target(prod)
+    staging_target = clear_db.confirmation_target(staging)
+    assert prod_target != staging_target
+    assert prod_target == (
+        "postgres.abcd1234fake@aws-0-ap-southeast-1.pooler.supabase.com:6543/postgres"
+    )
+    assert staging_target == (
+        "postgres.efgh5678fake@aws-0-ap-southeast-1.pooler.supabase.com:6543/postgres"
+    )
+    assert "super-secret" not in prod_target
+    assert "super-secret" not in staging_target
+
+
+def test_confirmation_target_decodes_urlencoded_username_and_omits_password():
+    url = "postgresql://postgres%2Eabcd1234fake:p%40ssword@host.example:6543/postgres"
+    target = clear_db.confirmation_target(url)
+    assert target == "postgres.abcd1234fake@host.example:6543/postgres"
+    assert "p@ssword" not in target
+    assert "p%40ssword" not in target
+
+
+def test_confirmation_target_omits_missing_user_and_port():
+    assert clear_db.confirmation_target("postgresql://127.0.0.1/freds") == "127.0.0.1/freds"
+    assert clear_db.confirmation_target("postgresql://user@127.0.0.1/freds") == "user@127.0.0.1/freds"
+
+
+def test_confirmation_target_sqlite_unchanged():
+    assert clear_db.confirmation_target("sqlite:////tmp/freds.db") == "/tmp/freds.db"
+    assert clear_db.confirmation_target("sqlite:///relative.db") == "relative.db"
+    assert clear_db.confirmation_target("sqlite://") == "sqlite"
+    assert clear_db.confirmation_target("sqlite:///:memory:") == ":memory:"
 
 
 def test_resolve_url_prefers_cli_then_sqlalchemy_then_database_url(monkeypatch, tmp_path):
