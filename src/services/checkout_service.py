@@ -31,6 +31,7 @@ from src.schemas.checkout import (
     CheckoutReceipt,
     DailyReportPaymentStat,
     DailyReportResponse,
+    MonthlyReportResponse,
     CreateOrderItem,
     CreateOrderRequest,
     OrderStatus,
@@ -110,6 +111,24 @@ def _taipei_days(start: Optional[datetime], end: Optional[datetime]) -> Optional
         days.append(cursor)
         cursor += timedelta(days=1)
     return days
+
+
+def _inclusive_taipei_days(start: Optional[date], end: Optional[date]) -> Optional[List[date]]:
+    """含起迄的台北日曆日。只給一端時回 None（呼叫端再從有訂單的日期過濾）。"""
+    if start is None or end is None:
+        return None
+    if end < start:
+        return []
+    if (end - start).days + 1 > _DAILY_SPAN_CAP:
+        return None
+    days: List[date] = []
+    cursor = start
+    while cursor <= end:
+        days.append(cursor)
+        cursor += timedelta(days=1)
+    return days
+
+
 # 指向 product.id 的外鍵。結帳寫入時撞到它，代表商品在檢查之後已不存在。
 PRODUCT_FKS = (
     "product_inventory_product_id_fkey",
@@ -149,7 +168,7 @@ def _with_payment_method(stmt, payment_method: Optional[str]):
     )
 
 
-def _to_daily_report(row: "DailySummaryRow", counts: dict, payment_method: Optional[str]) -> DailyReportResponse:
+def _payment_stats(row: "DailySummaryRow", counts: dict, payment_method: Optional[str]) -> List[DailyReportPaymentStat]:
     pay = (payment_method or "").strip()
     amounts = row.payments or {}
     positive = sum(max(0, int(amount or 0)) for amount in amounts.values())
@@ -171,8 +190,11 @@ def _to_daily_report(row: "DailySummaryRow", counts: dict, payment_method: Optio
                 percentage=percentage,
             )
         )
-    return DailyReportResponse(
-        date=row.day,
+    return stats
+
+
+def _report_totals(row: "DailySummaryRow") -> dict:
+    return dict(
         storeLabel=row.store_label,
         totalCashAmount=row.cash_net,
         cashInflow=row.cash_in,
@@ -185,7 +207,68 @@ def _to_daily_report(row: "DailySummaryRow", counts: dict, payment_method: Optio
         totalSoldQuantity=row.sold_qty,
         totalDiscountAmount=row.discount,
         totalPointsDiscountAmount=row.points,
-        paymentStats=stats,
+    )
+
+
+def _to_daily_report(row: "DailySummaryRow", counts: dict, payment_method: Optional[str]) -> DailyReportResponse:
+    return DailyReportResponse(
+        date=row.day,
+        paymentStats=_payment_stats(row, counts, payment_method),
+        **_report_totals(row),
+    )
+
+
+def _to_monthly_report(
+    month: str, row: "DailySummaryRow", counts: dict, payment_method: Optional[str]
+) -> MonthlyReportResponse:
+    return MonthlyReportResponse(
+        month=month,
+        paymentStats=_payment_stats(row, counts, payment_method),
+        **_report_totals(row),
+    )
+
+
+def _sum_summary_rows(rows: List["DailySummaryRow"], *, store_label: str, day: date) -> "DailySummaryRow":
+    """把多個營業日的加總列合成一列。客單價用整段營業額／訂單數重算。"""
+    revenue = orders = sold = discount = points = 0
+    returned = return_orders = refund = 0
+    cash_net = cash_in = cash_out = shipping = gross = 0
+    payments: dict = {}
+    for row in rows:
+        revenue += row.revenue
+        orders += row.orders
+        sold += row.sold_qty
+        discount += row.discount
+        points += row.points
+        returned += row.returned_qty
+        return_orders += row.return_orders
+        refund += row.refund_amount
+        cash_net += row.cash_net
+        cash_in += row.cash_in
+        cash_out += row.cash_out
+        shipping += row.shipping
+        gross += row.gross
+        for ptype, amount in (row.payments or {}).items():
+            payments[ptype] = payments.get(ptype, 0) + int(amount or 0)
+    return DailySummaryRow(
+        day=day,
+        store_label=store_label,
+        revenue=revenue,
+        orders=orders,
+        sold_qty=sold,
+        discount=discount,
+        points=points,
+        returned_qty=returned,
+        return_orders=return_orders,
+        refund_amount=refund,
+        cash_net=cash_net,
+        cash_in=cash_in,
+        cash_out=cash_out,
+        payments=payments,
+        shipping=shipping,
+        gross=gross,
+        net_qty=sold - returned,
+        average_ticket=None if orders == 0 else _round_half_away(revenue / orders),
     )
 
 
@@ -468,6 +551,8 @@ class CheckoutService:
         status: Optional[str],
         store_name: Optional[str] = None,
         business_date: Optional[date] = None,
+        business_date_from: Optional[date] = None,
+        business_date_to: Optional[date] = None,
     ):
         """Same WHERE as GET /checkout/orders, without sort or pagination."""
         stmt = select(CheckoutOrder)
@@ -508,6 +593,12 @@ class CheckoutService:
                 CheckoutOrder.created_at >= day_start,
                 CheckoutOrder.created_at < day_end,
             )
+        if business_date_from is not None:
+            range_start, _ = taipei_day_range(business_date_from)
+            stmt = stmt.where(CheckoutOrder.created_at >= range_start)
+        if business_date_to is not None:
+            _, range_end = taipei_day_range(business_date_to)
+            stmt = stmt.where(CheckoutOrder.created_at < range_end)
         if min_amount is not None:
             stmt = stmt.where(CheckoutOrder.total_amount >= min_amount)
         if max_amount is not None:
@@ -565,6 +656,8 @@ class CheckoutService:
         page_size: int,
         store_name: Optional[str] = None,
         business_date: Optional[date] = None,
+        business_date_from: Optional[date] = None,
+        business_date_to: Optional[date] = None,
         payment_method: Optional[str] = None,
     ) -> CheckoutOrderSearchResponse:
         stmt = self._filtered_orders(
@@ -580,6 +673,8 @@ class CheckoutService:
             status=status,
             store_name=store_name,
             business_date=business_date,
+            business_date_from=business_date_from,
+            business_date_to=business_date_to,
         )
         stmt = _with_payment_method(stmt, payment_method)
         total = self.db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
@@ -747,9 +842,18 @@ class CheckoutService:
         business_day = filters.get("business_date")
         if business_day is not None:
             span = [business_day] if span is None else [day for day in span if day == business_day]
+        from_day = filters.get("business_date_from")
+        to_day = filters.get("business_date_to")
+        range_days = _inclusive_taipei_days(from_day, to_day)
+        if range_days is not None:
+            span = range_days if span is None else [day for day in span if day in set(range_days)]
         if span is None:
             present = set(totals) | set(item_stats) | set(returns) | set(return_orders) | set(cash) | set(payments_by_day)
             days = sorted(present)
+            if from_day is not None:
+                days = [day for day in days if day >= from_day]
+            if to_day is not None:
+                days = [day for day in days if day <= to_day]
         else:
             days = span
 
@@ -796,6 +900,23 @@ class CheckoutService:
         row = self.daily_summary_rows(payment_method=payment_method, **filters)[0]
         counts = self._payment_line_counts(payment_method=payment_method, **filters)
         return _to_daily_report(row, counts, payment_method)
+
+    def monthly_report(self, *, month: str, payment_method: Optional[str] = None, **filters) -> MonthlyReportResponse:
+        """SQL 加總的當月報表，語意與 daily_report 相同，範圍是該月所有台北營業日。"""
+        from src.core.timeutil import parse_year_month
+
+        first, last = parse_year_month(month)
+        filters = {
+            **filters,
+            "business_date": None,
+            "business_date_from": first,
+            "business_date_to": last,
+        }
+        rows = self.daily_summary_rows(payment_method=payment_method, **filters)
+        store_label = (filters.get("store_name") or "").strip() or "全部門市"
+        row = _sum_summary_rows(rows, store_label=store_label, day=first)
+        counts = self._payment_line_counts(payment_method=payment_method, **filters)
+        return _to_monthly_report(f"{first.year:04d}-{first.month:02d}", row, counts, payment_method)
 
     def _payment_line_counts(self, *, payment_method: Optional[str] = None, **filters) -> dict[str, int]:
         """付款列數（不是訂單數），篩選規則與 daily_summary_rows 的付款加總相同。"""
