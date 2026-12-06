@@ -109,3 +109,119 @@ def test_legacy_vip_tiers_rejected_on_input_and_coerced_on_read(client, google_j
     assert res.status_code == 200, res.text
     assert res.json()["vipTier"] == "normal"
     assert res.json()["vipTierName"] == "普通"
+
+
+def test_delete_customer_with_partially_refunded_order_keeps_snapshot_and_allows_return(
+    client, google_jwks
+):
+    """部分退貨的訂單不再擋住刪除會員；訂單改為未綁會員，快照仍在，剩餘商品可繼續退。"""
+    from src.models.checkout import CheckoutOrder
+
+    headers = _staff_headers(client, google_jwks)
+    customer = client.post(
+        "/api/v1/customers",
+        json={"name": "QA-刪除會員", "phone": "0911000099"},
+        headers=headers,
+    )
+    assert customer.status_code == 201, customer.text
+    customer_id = customer.json()["id"]
+
+    product = client.post(
+        "/api/v1/products",
+        json={
+            "sku": "QA-DEL-SKU",
+            "barcode": "4710000099999",
+            "brand": "Brand",
+            "name": "QA-刪除測試車",
+            "listPrice": 100,
+        },
+        headers=headers,
+    )
+    assert product.status_code == 201, product.text
+    product_id = product.json()["id"]
+
+    sale = client.post(
+        "/api/v1/checkout/orders",
+        json={
+            "customerId": customer_id,
+            "items": [{"productId": product_id, "quantity": 2}],
+            "shippingFee": 0,
+            "payments": [{"type": "cash", "name": "現金", "amount": 200}],
+        },
+        headers=headers,
+    )
+    assert sale.status_code == 201, sale.text
+    order = sale.json()["order"]
+    item = order["items"][0]
+    assert order["customerId"] == customer_id
+    assert order["customerName"] == "QA-刪除會員"
+    assert order["customerPhone"] == "0911000099"
+
+    refund = client.post(
+        "/api/v1/checkout/orders",
+        json={
+            "items": [
+                {
+                    "productId": product_id,
+                    "quantity": -1,
+                    "originalOrderId": order["id"],
+                    "originalOrderItemId": item["id"],
+                }
+            ],
+            "shippingFee": 0,
+            "payments": [{"type": "cash", "name": "現金退款", "amount": -100}],
+        },
+        headers=headers,
+    )
+    assert refund.status_code == 201, refund.text
+
+    original = client.get(f"/api/v1/checkout/orders/{order['id']}", headers=headers)
+    assert original.status_code == 200, original.text
+    assert original.json()["status"] == "partially_refunded"
+
+    deleted = client.delete(f"/api/v1/customers/{customer_id}", headers=headers)
+    assert deleted.status_code == 204, deleted.text
+    assert client.get(f"/api/v1/customers/{customer_id}", headers=headers).status_code == 404
+
+    after = client.get(f"/api/v1/checkout/orders/{order['id']}", headers=headers)
+    assert after.status_code == 200, after.text
+    body = after.json()
+    assert body["customerId"] is None
+    assert body["customerName"] == "QA-刪除會員"
+    assert body["customerPhone"] == "0911000099"
+    assert body["status"] == "partially_refunded"
+
+    db = SessionFactory()
+    try:
+        row = db.get(CheckoutOrder, order["id"])
+        assert row is not None
+        assert row.customer_id is None
+        assert row.customer_name == "QA-刪除會員"
+        assert row.customer_phone == "0911000099"
+    finally:
+        db.close()
+
+    second_refund = client.post(
+        "/api/v1/checkout/orders",
+        json={
+            "items": [
+                {
+                    "productId": product_id,
+                    "quantity": -1,
+                    "originalOrderId": order["id"],
+                    "originalOrderItemId": item["id"],
+                }
+            ],
+            "shippingFee": 0,
+            "payments": [{"type": "cash", "name": "現金退款", "amount": -100}],
+        },
+        headers=headers,
+    )
+    assert second_refund.status_code == 201, second_refund.text
+
+    final = client.get(f"/api/v1/checkout/orders/{order['id']}", headers=headers)
+    assert final.status_code == 200, final.text
+    assert final.json()["items"][0]["returnedQuantity"] == 2
+    assert final.json()["customerId"] is None
+    assert final.json()["customerName"] == "QA-刪除會員"
+    assert final.json()["customerPhone"] == "0911000099"
