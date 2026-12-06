@@ -1,5 +1,7 @@
 """時間規則：資料一律存 UTC；營業日固定用台北時區切日。"""
 
+import calendar
+import re
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Annotated, Optional, Tuple
 from zoneinfo import ZoneInfo
@@ -34,6 +36,30 @@ def taipei_day_range(start_day: date, end_day: Optional[date] = None) -> Tuple[d
     last = end_day if end_day is not None else start_day
     return taipei_day_start(start_day), taipei_day_start(last + timedelta(days=1))
 
+
+
+_YEAR_MONTH = re.compile(r"^(\d{4})-(\d{2})$")
+
+
+def parse_year_month(value: str) -> Tuple[date, date]:
+    """把 YYYY-MM 轉成該月第一天與最後一天（含）。格式不對時丟 ValueError。"""
+    text = (value or "").strip()
+    match = _YEAR_MONTH.fullmatch(text)
+    if not match:
+        raise ValueError("月份格式必須是 YYYY-MM")
+    year = int(match.group(1))
+    month = int(match.group(2))
+    if month < 1 or month > 12:
+        raise ValueError("月份格式必須是 YYYY-MM")
+    first = date(year, month, 1)
+    last = date(year, month, calendar.monthrange(year, month)[1])
+    return first, last
+
+
+def taipei_month_range(year_month: str) -> Tuple[datetime, datetime]:
+    """[該月1日台北 00:00, 下月1日台北 00:00)，皆為 UTC。"""
+    first, last = parse_year_month(year_month)
+    return taipei_day_range(first, last)
 
 # 回應裡的時間一律序列化成帶時區的 UTC。
 UtcDateTime = Annotated[datetime, AfterValidator(as_utc)]

@@ -234,3 +234,24 @@ class DailyReportResponse(BaseModel):
     total_discount_amount: int = Field(..., alias="totalDiscountAmount")
     total_points_discount_amount: int = Field(..., alias="totalPointsDiscountAmount")
     payment_stats: List[DailyReportPaymentStat] = Field(..., alias="paymentStats")
+
+
+class MonthlyReportResponse(BaseModel):
+    """GET /checkout/reports/monthly：當月加總，語意與日報表相同，不含訂單明細。"""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    month: str
+    store_label: str = Field(..., alias="storeLabel")
+    total_cash_amount: int = Field(..., alias="totalCashAmount")
+    cash_inflow: int = Field(..., alias="cashInflow")
+    cash_outflow: int = Field(..., alias="cashOutflow")
+    total_returned_quantity: int = Field(..., alias="totalReturnedQuantity")
+    total_return_orders_count: int = Field(..., alias="totalReturnOrdersCount")
+    total_refund_amount: int = Field(..., alias="totalRefundAmount")
+    total_orders_count: int = Field(..., alias="totalOrdersCount")
+    total_revenue: int = Field(..., alias="totalRevenue")
+    total_sold_quantity: int = Field(..., alias="totalSoldQuantity")
+    total_discount_amount: int = Field(..., alias="totalDiscountAmount")
+    total_points_discount_amount: int = Field(..., alias="totalPointsDiscountAmount")
+    payment_stats: List[DailyReportPaymentStat] = Field(..., alias="paymentStats")
