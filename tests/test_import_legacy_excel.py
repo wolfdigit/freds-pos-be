@@ -603,7 +603,8 @@ def test_orders_import_mapping_and_idempotency(tmp_path, db_url):
         assert (up4.is_manual_price, up4.price_diff_reason, up4.original_price, up4.unit_price) == (True, "加價", 500, 600)
         assert {x.type for x in db.scalars(select(CheckoutPayment).where(CheckoutPayment.order_id == o4.id))} == {"bank_transfer_ctbc"}
 
-        # 日報表與匯出 CSV 的折讓欄會帶入負數（加價），營業額仍等於毛銷售額 − 折讓 − 點數折抵 + 運費。
+        # 日報表資料的 discount 減價為正、加價為負；匯出 CSV 的「價格調整」欄反號，與結帳相同（減價為負、加價為正）。
+        # 營業額仍等於毛銷售額 − discount − 點數折抵 + 運費。
         from src.services.checkout_service import CheckoutService
         from src.services.csv_exports import DAILY_COLUMNS, _daily_row
 
@@ -613,7 +614,7 @@ def test_orders_import_mapping_and_idempotency(tmp_path, db_url):
         assert (day.revenue, day.discount, day.gross, day.points, day.shipping) == (2755, -650, 2400, 360, 65)
         assert day.revenue == day.gross - day.discount - day.points + day.shipping
         daily_row = _daily_row(day)
-        assert daily_row[DAILY_COLUMNS.index("折讓")] == -650
+        assert daily_row[DAILY_COLUMNS.index("價格調整")] == 650
         assert daily_row[DAILY_COLUMNS.index("營業額")] == 2755
         assert daily_row[DAILY_COLUMNS.index("毛銷售額(改價前)")] == 2400
         assert daily_row[DAILY_COLUMNS.index("點數折抵")] == 360

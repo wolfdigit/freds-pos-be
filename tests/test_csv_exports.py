@@ -805,7 +805,8 @@ def test_csv_points_discount_matches_checkout_split(client, google_jwks):
     # 折讓只留下 400→0 那 40 元，不與點數折抵重複計算。
     # 點數：360（改價列）+ 720（兩件）+ 200（低於 360）+ 360（退貨原單）− 360（退貨）= 1280。
     # 營業額：0 + 280 + 0 + 140 − 140 = 280。
-    assert row[daily_cols["折讓"]] == "40"
+    # CSV 的「價格調整」與結帳相同：減價 40 顯示 -40。
+    assert row[daily_cols["價格調整"]] == "-40"
     assert row[daily_cols["點數折抵"]] == "1280"
     assert row[daily_cols["營業額"]] == "280"
     assert row[daily_cols["訂單數"]] == "5"
