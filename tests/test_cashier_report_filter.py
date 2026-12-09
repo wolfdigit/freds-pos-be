@@ -6,7 +6,7 @@ from tests.test_daily_report import DAY, _checkout, _place_on_day, _product
 
 def test_cashier_filter_limits_orders_daily_and_monthly_reports(client, google_jwks):
     admin_id = _add_account(ADMIN_EMAIL, "admin", "管理員甲")
-    staff_id = _add_account(STAFF_EMAIL, "staff", "店員乙")
+    staff_id = _add_account(STAFF_EMAIL, "staff", "")
     _add_store("奇可門市")
     admin = _login(client, google_jwks, ADMIN_EMAIL)
     staff = _login(client, google_jwks, STAFF_EMAIL, sub="staff-sub")
@@ -35,8 +35,8 @@ def test_cashier_filter_limits_orders_daily_and_monthly_reports(client, google_j
     choices = client.get("/api/v1/auth/cashiers", headers=staff_headers)
     assert choices.status_code == 200, choices.text
     assert choices.json() == [
-        {"id": admin_id, "email": ADMIN_EMAIL},
-        {"id": staff_id, "email": STAFF_EMAIL},
+        {"id": admin_id, "email": ADMIN_EMAIL, "name": "管理員甲"},
+        {"id": staff_id, "email": STAFF_EMAIL, "name": None},
     ]
 
     day = "2026-06-13"

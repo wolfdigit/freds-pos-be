@@ -24,14 +24,38 @@ from src.services.csv_exports import export_daily_report, export_monthly_report,
 router = APIRouter()
 
 
-def _cashier_id(
-    cashierId: Optional[str] = Query(
+_REPEATABLE_FILTER = (
+    "Repeat this parameter to select more than one value (OR). "
+    "Omit it, leave it blank, or send all to keep every value. "
+    "__none__ matches nothing."
+)
+
+
+def _store_names(
+    storeName: Optional[list[str]] = Query(
         None,
-        description="Only orders checked out by this cashier (oauth account id). Blank = all cashiers. Unknown id = 404 CASHIER_NOT_FOUND.",
+        description=_REPEATABLE_FILTER + " Unknown store → 404 STORE_NOT_FOUND.",
     ),
-) -> Optional[str]:
-    value = (cashierId or "").strip()
-    return value or None
+) -> Optional[list[str]]:
+    return storeName
+
+
+def _payment_methods(
+    paymentMethod: Optional[list[str]] = Query(
+        None,
+        description=_REPEATABLE_FILTER + " Unknown tender → 422 INVALID_PAYMENT. A subset keeps orders that use any selected tender.",
+    ),
+) -> Optional[list[str]]:
+    return paymentMethod
+
+
+def _cashier_ids(
+    cashierId: Optional[list[str]] = Query(
+        None,
+        description=_REPEATABLE_FILTER + " Value is the oauth account id. Unknown id → 404 CASHIER_NOT_FOUND.",
+    ),
+) -> Optional[list[str]]:
+    return cashierId
 
 
 class OrderStatusQuery(str, Enum):
@@ -39,17 +63,6 @@ class OrderStatusQuery(str, Enum):
     completed = OrderStatus.COMPLETED.value
     partially_refunded = OrderStatus.PARTIALLY_REFUNDED.value
     refunded = OrderStatus.REFUNDED.value
-
-
-class PaymentMethodQuery(str, Enum):
-    all = "all"
-    cash = "cash"
-    bank_transfer_ctbc = "bank_transfer_ctbc"
-    bank_transfer_ubot = "bank_transfer_ubot"
-    credit_card_physical = "credit_card_physical"
-    credit_card_online = "credit_card_online"
-    line_pay = "line_pay"
-    cod = "cod"
 
 
 def _require_month(value: str) -> str:
@@ -142,17 +155,11 @@ def search_checkout_orders(
     minAmount: Optional[int] = Query(None),
     maxAmount: Optional[int] = Query(None),
     status_filter: Optional[OrderStatusQuery] = Query(None, alias="status"),
-    storeName: Optional[str] = Query(
-        None,
-        description="Only orders checked out at this store (branchId). Blank = all stores. Unknown store = 404 STORE_NOT_FOUND",
-    ),
-    paymentMethod: Optional[PaymentMethodQuery] = Query(
-        None,
-        description="Only orders that include this tender. Same meaning as the daily report payment filter.",
-    ),
     page: int = Query(1, ge=1),
     pageSize: int = Query(20, ge=1, le=100),
-    cashier_id: Optional[str] = Depends(_cashier_id),
+    store_names: Optional[list[str]] = Depends(_store_names),
+    payment_methods: Optional[list[str]] = Depends(_payment_methods),
+    cashier_ids: Optional[list[str]] = Depends(_cashier_ids),
     db: Session = Depends(get_db),
     _user=Depends(require_business_user),
 ) -> CheckoutOrderSearchResponse:
@@ -171,12 +178,12 @@ def search_checkout_orders(
         status=status_value,
         page=page,
         page_size=pageSize,
-        store_name=storeName,
-        cashier_id=cashier_id,
+        store_name=store_names,
+        cashier_id=cashier_ids,
         business_date=businessDate,
         business_date_from=date_from,
         business_date_to=date_to,
-        payment_method=paymentMethod.value if paymentMethod is not None else None,
+        payment_method=payment_methods,
     )
 
 
@@ -211,12 +218,13 @@ def export_checkout_orders(
     minAmount: Optional[int] = Query(None),
     maxAmount: Optional[int] = Query(None),
     status_filter: Optional[OrderStatusQuery] = Query(None, alias="status"),
-    storeName: Optional[str] = Query(None),
     detail: bool = Query(
         False,
         description="Accepted for compatibility. Omitted, false, and true all return one row per order line (filename 銷售訂單).",
     ),
-    cashier_id: Optional[str] = Depends(_cashier_id),
+    store_names: Optional[list[str]] = Depends(_store_names),
+    payment_methods: Optional[list[str]] = Depends(_payment_methods),
+    cashier_ids: Optional[list[str]] = Depends(_cashier_ids),
     db: Session = Depends(get_db),
     _user=Depends(require_business_user),
 ):
@@ -239,8 +247,9 @@ def export_checkout_orders(
         min_amount=minAmount,
         max_amount=maxAmount,
         status=status_value,
-        store_name=storeName,
-        cashier_id=cashier_id,
+        store_name=store_names,
+        cashier_id=cashier_ids,
+        payment_method=payment_methods,
     )
 
 
@@ -265,19 +274,16 @@ def get_daily_report(
     minAmount: Optional[int] = Query(None),
     maxAmount: Optional[int] = Query(None),
     status_filter: Optional[OrderStatusQuery] = Query(None, alias="status"),
-    storeName: Optional[str] = Query(None),
-    paymentMethod: Optional[PaymentMethodQuery] = Query(
-        None,
-        description="Same filter as the reports page. Revenue, order count, sold quantity, discounts and payment totals use orders with this tender; returns and cash stay whole-day.",
-    ),
-    cashier_id: Optional[str] = Depends(_cashier_id),
+    store_names: Optional[list[str]] = Depends(_store_names),
+    payment_methods: Optional[list[str]] = Depends(_payment_methods),
+    cashier_ids: Optional[list[str]] = Depends(_cashier_ids),
     db: Session = Depends(get_db),
     _user=Depends(require_business_user),
 ) -> DailyReportResponse:
     """SQL 加總的當日報表。訂單明細請用 GET /checkout/orders?businessDate=&page=&pageSize=。"""
     status_value = status_filter.value if status_filter is not None else None
     return CheckoutService(db).daily_report(
-        payment_method=paymentMethod.value if paymentMethod is not None else None,
+        payment_method=payment_methods,
         customer_id=customerId,
         order_number=orderNumber,
         product_id=productId,
@@ -289,8 +295,8 @@ def get_daily_report(
         min_amount=minAmount,
         max_amount=maxAmount,
         status=status_value,
-        store_name=storeName,
-        cashier_id=cashier_id,
+        store_name=store_names,
+        cashier_id=cashier_ids,
     )
 
 
@@ -313,12 +319,9 @@ def export_daily_summary(
     minAmount: Optional[int] = Query(None),
     maxAmount: Optional[int] = Query(None),
     status_filter: Optional[OrderStatusQuery] = Query(None, alias="status"),
-    storeName: Optional[str] = Query(None),
-    paymentMethod: Optional[PaymentMethodQuery] = Query(
-        None,
-        description="Same client-side filter as the reports page. Revenue uses orders with this tender; returns and cash stay whole-period.",
-    ),
-    cashier_id: Optional[str] = Depends(_cashier_id),
+    store_names: Optional[list[str]] = Depends(_store_names),
+    payment_methods: Optional[list[str]] = Depends(_payment_methods),
+    cashier_ids: Optional[list[str]] = Depends(_cashier_ids),
     db: Session = Depends(get_db),
     _user=Depends(require_business_user),
 ):
@@ -326,7 +329,7 @@ def export_daily_summary(
     status_value = status_filter.value if status_filter is not None else None
     return export_daily_report(
         db,
-        payment_method=paymentMethod.value if paymentMethod is not None else None,
+        payment_method=payment_methods,
         customer_id=customerId,
         order_number=orderNumber,
         product_id=productId,
@@ -338,8 +341,8 @@ def export_daily_summary(
         min_amount=minAmount,
         max_amount=maxAmount,
         status=status_value,
-        store_name=storeName,
-        cashier_id=cashier_id,
+        store_name=store_names,
+        cashier_id=cashier_ids,
     )
 
 
@@ -364,12 +367,9 @@ def get_monthly_report(
     minAmount: Optional[int] = Query(None),
     maxAmount: Optional[int] = Query(None),
     status_filter: Optional[OrderStatusQuery] = Query(None, alias="status"),
-    storeName: Optional[str] = Query(None),
-    paymentMethod: Optional[PaymentMethodQuery] = Query(
-        None,
-        description="Same filter as the daily report. Revenue, order count, sold quantity, discounts and payment totals use orders with this tender; returns and cash stay whole-month.",
-    ),
-    cashier_id: Optional[str] = Depends(_cashier_id),
+    store_names: Optional[list[str]] = Depends(_store_names),
+    payment_methods: Optional[list[str]] = Depends(_payment_methods),
+    cashier_ids: Optional[list[str]] = Depends(_cashier_ids),
     db: Session = Depends(get_db),
     _user=Depends(require_business_user),
 ) -> MonthlyReportResponse:
@@ -377,7 +377,7 @@ def get_monthly_report(
     status_value = status_filter.value if status_filter is not None else None
     return CheckoutService(db).monthly_report(
         month=_require_month(month),
-        payment_method=paymentMethod.value if paymentMethod is not None else None,
+        payment_method=payment_methods,
         customer_id=customerId,
         order_number=orderNumber,
         product_id=productId,
@@ -388,8 +388,8 @@ def get_monthly_report(
         min_amount=minAmount,
         max_amount=maxAmount,
         status=status_value,
-        store_name=storeName,
-        cashier_id=cashier_id,
+        store_name=store_names,
+        cashier_id=cashier_ids,
     )
 
 
@@ -412,12 +412,9 @@ def export_monthly_summary(
     minAmount: Optional[int] = Query(None),
     maxAmount: Optional[int] = Query(None),
     status_filter: Optional[OrderStatusQuery] = Query(None, alias="status"),
-    storeName: Optional[str] = Query(None),
-    paymentMethod: Optional[PaymentMethodQuery] = Query(
-        None,
-        description="Same filter as the reports page. Revenue uses orders with this tender; returns and cash stay whole-period.",
-    ),
-    cashier_id: Optional[str] = Depends(_cashier_id),
+    store_names: Optional[list[str]] = Depends(_store_names),
+    payment_methods: Optional[list[str]] = Depends(_payment_methods),
+    cashier_ids: Optional[list[str]] = Depends(_cashier_ids),
     db: Session = Depends(get_db),
     _user=Depends(require_business_user),
 ):
@@ -426,7 +423,7 @@ def export_monthly_summary(
     return export_monthly_report(
         db,
         month=_require_month(month),
-        payment_method=paymentMethod.value if paymentMethod is not None else None,
+        payment_method=payment_methods,
         customer_id=customerId,
         order_number=orderNumber,
         product_id=productId,
@@ -437,8 +434,8 @@ def export_monthly_summary(
         min_amount=minAmount,
         max_amount=maxAmount,
         status=status_value,
-        store_name=storeName,
-        cashier_id=cashier_id,
+        store_name=store_names,
+        cashier_id=cashier_ids,
     )
 
 

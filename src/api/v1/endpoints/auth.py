@@ -57,7 +57,7 @@ def list_cashiers_for_reports(
     db: Session = Depends(get_db),
     _user: Principal = Depends(require_business_user),
 ) -> List[CashierChoiceDto]:
-    """日報／月報的收銀員按鈕。任何已選門市的帳號都能讀，按鈕顯示 email。"""
+    """日報／月報的收銀員按鈕。任何已選門市的帳號都能讀。有顯示名稱時按鈕用名稱，否則用 email。"""
     return SystemService(db).cashier_choices()
 
 

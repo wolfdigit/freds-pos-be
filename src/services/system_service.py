@@ -134,7 +134,10 @@ class SystemService:
 
     def cashier_choices(self) -> List[CashierChoiceDto]:
         rows = self.db.scalars(select(OAuthAccount).order_by(OAuthAccount.email)).all()
-        return [CashierChoiceDto(id=row.id, email=row.email) for row in rows]
+        return [
+            CashierChoiceDto(id=row.id, email=row.email, name=(row.name or "").strip() or None)
+            for row in rows
+        ]
 
     def create_account(self, data: CreateOAuthAccountRequest, *, actor_role: str) -> OAuthAccountDto:
         self._require_actor_admin(actor_role)
