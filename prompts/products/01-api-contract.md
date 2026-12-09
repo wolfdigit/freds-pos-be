@@ -84,7 +84,7 @@ Store product list: when the login store has `productScope: list`, only products
 
 Inventory page store buttons: the selected store sends `storeName=<store>` (the login store may omit it); 全部商品 sends `allProducts=true`. Restock lookups (`barcode`, keyword) send the same params.
 
-Inventory page filters: store low stock `loginStoreQuantityMax=2`; warehouse low stock `locationId=<後方倉庫>&locationQuantityMax=2`; store out of stock `loginStoreQuantityMin=0&loginStoreQuantityMax=0`; all out of stock `totalInventoryMin=0&totalInventoryMax=0`; any stock `inInventoryOnly=true`. All bounds are inclusive and combine with every other filter and with paging.
+Inventory page filters: store low stock `loginStoreQuantityMax=2`; warehouse low stock `locationId=<後方倉庫>&locationQuantityMax=2`; store out of stock `loginStoreQuantityMax=0` (quantity `<= 0`, including a missing row); all out of stock `totalInventoryMax=0`; any stock `inInventoryOnly=true`. All bounds are inclusive and combine with every other filter and with paging.
 
 Search / filter semantics: see [`03-search-rules.md`](./03-search-rules.md). All filters run **in SQL**, not in Python after load.
 

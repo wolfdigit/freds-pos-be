@@ -41,10 +41,11 @@ def test_login_store_low_stock_matches_login_store_quantity(client, google_jwks)
     assert _skus(_get(client, headers, loginStoreQuantityMax=2)) == expected
 
 
-def test_login_store_out_of_stock_is_exactly_zero(client, google_jwks):
+def test_login_store_out_of_stock_includes_negative_quantity(client, google_jwks):
     headers, _warehouse = _catalog(client, google_jwks)
-    assert _skus(_get(client, headers, loginStoreQuantityMin=0, loginStoreQuantityMax=0, page=1, pageSize=50)) == [
+    assert _skus(_get(client, headers, loginStoreQuantityMax=0, page=1, pageSize=50)) == [
         "A-NONE",
+        "D-NEG",
         "E-WH",
     ]
 
@@ -54,7 +55,7 @@ def test_location_low_stock_and_total_filters(client, google_jwks):
     low_wh = _get(client, headers, locationId=warehouse, locationQuantityMax=2, page=1, pageSize=50)
     assert _skus(low_wh) == ["A-NONE", "B-TWO", "C-THREE", "D-NEG"]
     assert low_wh["total"] == 4
-    assert _skus(_get(client, headers, totalInventoryMin=0, totalInventoryMax=0, page=1, pageSize=50)) == ["A-NONE"]
+    assert _skus(_get(client, headers, totalInventoryMax=0, page=1, pageSize=50)) == ["A-NONE", "D-NEG"]
     in_stock = _get(client, headers, inInventoryOnly=True, page=1, pageSize=50)
     assert _skus(in_stock) == ["B-TWO", "C-THREE", "E-WH"]
     assert in_stock["total"] == 3
