@@ -18,7 +18,7 @@ Response:
 | 銷售訂單 | `GET /api/v1/checkout/orders/export` | `銷售訂單` | `detail` is accepted and ignored |
 | 商品庫存 | `GET /api/v1/products/export` | `商品庫存` | — |
 | 庫存異動紀錄 | `GET /api/v1/inventory/logs/export` | `庫存異動紀錄` | — |
-| 每日報表 | `GET /api/v1/checkout/reports/daily/export` | `每日報表` | `paymentMethod` |
+| 每日報表 | `GET /api/v1/checkout/reports/daily/export` | `每日報表` | `paymentMethod`, `cashierId` |
 | 會員清單 | `GET /api/v1/customers/export` | `會員清單` | — |
 | 門市商品清單 | `GET /api/v1/system/stores/{storeName}/products/export` | `門市商品清單_{storeName}` | — |
 
@@ -28,7 +28,7 @@ The reports page does not have its own list endpoint. It loads `GET /api/v1/chec
 
 ## 銷售訂單
 
-Same query as `GET /api/v1/checkout/orders`: `customerId`, `orderNumber`, `productId`, `keyword`, `productKeyword`, `startDate`, `endDate`, `businessDate`, `minAmount`, `maxAmount`, `status`, `storeName`. `businessDate` is a Taipei calendar day (`YYYY-MM-DD`) and is ANDed with `startDate` / `endDate`.
+Same query as `GET /api/v1/checkout/orders`: `customerId`, `orderNumber`, `productId`, `keyword`, `productKeyword`, `startDate`, `endDate`, `businessDate`, `minAmount`, `maxAmount`, `status`, `storeName`, `cashierId`. `businessDate` is a Taipei calendar day (`YYYY-MM-DD`) and is ANDed with `startDate` / `endDate`. `cashierId` is the oauth account id (blank = all cashiers; unknown id → `404 CASHIER_NOT_FOUND`) and keeps only that cashier's orders, including returns and cash.
 
 `detail` may be omitted, `false`, or `true`. All three return the same file: one row per order line, newest order first, with the order fields repeated on every line. Filename prefix `銷售訂單`.
 
@@ -72,7 +72,7 @@ One row per log item (not per location change), newest document first:
 
 ## 每日報表
 
-Same order filters as `GET /api/v1/checkout/orders` (including `businessDate`), plus `paymentMethod`: `all` | `cash` | `bank_transfer_ctbc` | `bank_transfer_ubot` | `credit_card_physical` | `credit_card_online` | `line_pay` | `cod`. Omitted is the same as `all`. `businessDate` alone emits that one day, including a zero row when it has no orders.
+Same order filters as `GET /api/v1/checkout/orders` (including `businessDate` and `cashierId`), plus `paymentMethod`: `all` | `cash` | `bank_transfer_ctbc` | `bank_transfer_ubot` | `credit_card_physical` | `credit_card_online` | `line_pay` | `cod`. Omitted is the same as `all`. `businessDate` alone emits that one day, including a zero row when it has no orders. `cashierId` limits every figure, including 退貨 and 現金; it is not split the way `paymentMethod` is.
 
 One row per Asia/Taipei business date, oldest first. When both `startDate` and `endDate` are set and the span is at most 366 days, every date in that half-open range is included (empty days are zeros). `endDate` at Taipei midnight is exclusive.
 

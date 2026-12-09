@@ -43,6 +43,15 @@ class UpdateStoreProductScopeRequest(BaseModel):
     product_scope: Literal["all", "list"] = Field(..., alias="productScope")
 
 
+class CashierChoiceDto(BaseModel):
+    """報表收銀員按鈕。任何已選門市的帳號都能讀，只含 id 與 email。"""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    id: str
+    email: str
+
+
 class OAuthAccountDto(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 

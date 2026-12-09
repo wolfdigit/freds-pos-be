@@ -24,6 +24,16 @@ from src.services.csv_exports import export_daily_report, export_monthly_report,
 router = APIRouter()
 
 
+def _cashier_id(
+    cashierId: Optional[str] = Query(
+        None,
+        description="Only orders checked out by this cashier (oauth account id). Blank = all cashiers. Unknown id = 404 CASHIER_NOT_FOUND.",
+    ),
+) -> Optional[str]:
+    value = (cashierId or "").strip()
+    return value or None
+
+
 class OrderStatusQuery(str, Enum):
     all = "all"
     completed = OrderStatus.COMPLETED.value
@@ -142,6 +152,7 @@ def search_checkout_orders(
     ),
     page: int = Query(1, ge=1),
     pageSize: int = Query(20, ge=1, le=100),
+    cashier_id: Optional[str] = Depends(_cashier_id),
     db: Session = Depends(get_db),
     _user=Depends(require_business_user),
 ) -> CheckoutOrderSearchResponse:
@@ -161,6 +172,7 @@ def search_checkout_orders(
         page=page,
         page_size=pageSize,
         store_name=storeName,
+        cashier_id=cashier_id,
         business_date=businessDate,
         business_date_from=date_from,
         business_date_to=date_to,
@@ -204,6 +216,7 @@ def export_checkout_orders(
         False,
         description="Accepted for compatibility. Omitted, false, and true all return one row per order line (filename 銷售訂單).",
     ),
+    cashier_id: Optional[str] = Depends(_cashier_id),
     db: Session = Depends(get_db),
     _user=Depends(require_business_user),
 ):
@@ -227,6 +240,7 @@ def export_checkout_orders(
         max_amount=maxAmount,
         status=status_value,
         store_name=storeName,
+        cashier_id=cashier_id,
     )
 
 
@@ -256,6 +270,7 @@ def get_daily_report(
         None,
         description="Same filter as the reports page. Revenue, order count, sold quantity, discounts and payment totals use orders with this tender; returns and cash stay whole-day.",
     ),
+    cashier_id: Optional[str] = Depends(_cashier_id),
     db: Session = Depends(get_db),
     _user=Depends(require_business_user),
 ) -> DailyReportResponse:
@@ -275,6 +290,7 @@ def get_daily_report(
         max_amount=maxAmount,
         status=status_value,
         store_name=storeName,
+        cashier_id=cashier_id,
     )
 
 
@@ -302,6 +318,7 @@ def export_daily_summary(
         None,
         description="Same client-side filter as the reports page. Revenue uses orders with this tender; returns and cash stay whole-period.",
     ),
+    cashier_id: Optional[str] = Depends(_cashier_id),
     db: Session = Depends(get_db),
     _user=Depends(require_business_user),
 ):
@@ -322,6 +339,7 @@ def export_daily_summary(
         max_amount=maxAmount,
         status=status_value,
         store_name=storeName,
+        cashier_id=cashier_id,
     )
 
 
@@ -351,6 +369,7 @@ def get_monthly_report(
         None,
         description="Same filter as the daily report. Revenue, order count, sold quantity, discounts and payment totals use orders with this tender; returns and cash stay whole-month.",
     ),
+    cashier_id: Optional[str] = Depends(_cashier_id),
     db: Session = Depends(get_db),
     _user=Depends(require_business_user),
 ) -> MonthlyReportResponse:
@@ -370,6 +389,7 @@ def get_monthly_report(
         max_amount=maxAmount,
         status=status_value,
         store_name=storeName,
+        cashier_id=cashier_id,
     )
 
 
@@ -397,6 +417,7 @@ def export_monthly_summary(
         None,
         description="Same filter as the reports page. Revenue uses orders with this tender; returns and cash stay whole-period.",
     ),
+    cashier_id: Optional[str] = Depends(_cashier_id),
     db: Session = Depends(get_db),
     _user=Depends(require_business_user),
 ):
@@ -417,6 +438,7 @@ def export_monthly_summary(
         max_amount=maxAmount,
         status=status_value,
         store_name=storeName,
+        cashier_id=cashier_id,
     )
 
 

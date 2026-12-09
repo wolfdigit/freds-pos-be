@@ -23,7 +23,7 @@ from src.models.checkout import (
 )
 from src.models.customer import Customer
 from src.models.product import Product
-from src.models.system import StoreBranch, StoreProduct
+from src.models.system import OAuthAccount, StoreBranch, StoreProduct
 from src.schemas.checkout import (
     CheckoutOrder as CheckoutOrderSchema,
     CheckoutOrderItem as CheckoutOrderItemSchema,
@@ -553,6 +553,7 @@ class CheckoutService:
         business_date: Optional[date] = None,
         business_date_from: Optional[date] = None,
         business_date_to: Optional[date] = None,
+        cashier_id: Optional[str] = None,
     ):
         """Same WHERE as GET /checkout/orders, without sort or pagination."""
         stmt = select(CheckoutOrder)
@@ -566,6 +567,16 @@ class CheckoutService:
                     message="找不到門市",
                 )
             stmt = stmt.where(CheckoutOrder.branch_id == store)
+        cashier = (cashier_id or "").strip()
+        if cashier:
+            # 結帳快照的 cashier_id 是 oauth_account.id，不是 email。找不到帳號時跟未知門市一樣拒絕。
+            if self.db.scalar(select(OAuthAccount.id).where(OAuthAccount.id == cashier)) is None:
+                raise BusinessException(
+                    status_code=404,
+                    code=BusinessErrorCode.CASHIER_NOT_FOUND,
+                    message="找不到收銀員",
+                )
+            stmt = stmt.where(CheckoutOrder.cashier_id == cashier)
         if customer_id:
             stmt = stmt.where(CheckoutOrder.customer_id == customer_id)
         order_text = (order_number or "").strip()
@@ -659,6 +670,7 @@ class CheckoutService:
         business_date_from: Optional[date] = None,
         business_date_to: Optional[date] = None,
         payment_method: Optional[str] = None,
+        cashier_id: Optional[str] = None,
     ) -> CheckoutOrderSearchResponse:
         stmt = self._filtered_orders(
             customer_id=customer_id,
@@ -675,6 +687,7 @@ class CheckoutService:
             business_date=business_date,
             business_date_from=business_date_from,
             business_date_to=business_date_to,
+            cashier_id=cashier_id,
         )
         stmt = _with_payment_method(stmt, payment_method)
         total = self.db.scalar(select(func.count()).select_from(stmt.subquery())) or 0

@@ -174,6 +174,7 @@ The `201` body is the calculated `order` only. There is no invoice and no receip
 | `minAmount` | — | `totalAmount ≥` |
 | `maxAmount` | — | `totalAmount ≤` |
 | `storeName` | — | `branchId =` this store. Blank = all stores. Unknown store → `404 STORE_NOT_FOUND`. Daily report store buttons use it |
+| `cashierId` | — | `cashierId =` this oauth account id. Blank = all cashiers. Unknown id → `404 CASHIER_NOT_FOUND`. Report cashier buttons send it; the button label is the account email |
 | `status` | missing or `all` | Exact status filter |
 | `page` | `1` | ≥ 1 |
 | `pageSize` | `20` | Max `100` |
