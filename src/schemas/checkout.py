@@ -216,23 +216,28 @@ class DailyReportPaymentStat(BaseModel):
 
 
 class PointsRedemptionItem(BaseModel):
-    """一個用點數折抵賣出的商品。數量與折扣已扣掉同一期間入帳的退貨。"""
+    """同一商品的兌換或退貨，兩邊分開，不互相抵銷。退貨的數量與折扣為負。"""
 
     model_config = ConfigDict(populate_by_name=True)
 
     product_id: str = Field(..., alias="productId")
     sku: str
     name: str
+    is_return: bool = Field(..., alias="isReturn")
     quantity: int
     discount_amount: int = Field(..., alias="discountAmount")
 
 
 class PointsRedemptionReport(BaseModel):
-    """點數兌換明細。折扣與 totalPointsDiscountAmount 同一算法、同一批訂單。"""
+    """點數兌換明細。兌換與退貨分開加總；total* 仍是淨額，與 totalPointsDiscountAmount 相同。"""
 
     model_config = ConfigDict(populate_by_name=True)
 
     items: List[PointsRedemptionItem]
+    redeemed_quantity: int = Field(..., alias="redeemedQuantity")
+    redeemed_discount_amount: int = Field(..., alias="redeemedDiscountAmount")
+    returned_quantity: int = Field(..., alias="returnedQuantity")
+    returned_discount_amount: int = Field(..., alias="returnedDiscountAmount")
     total_quantity: int = Field(..., alias="totalQuantity")
     total_discount_amount: int = Field(..., alias="totalDiscountAmount")
 

@@ -14,7 +14,7 @@ from src.models.product import Product
 from src.models.system import StoreBranch
 from src.schemas.customer import VipTier
 from src.core.timeutil import parse_year_month
-from src.services.checkout_service import CheckoutService, DailySummaryRow, _points_discount_for_line, _sum_summary_rows
+from src.services.checkout_service import CheckoutService, DailySummaryRow, _points_discount_for_line, _sum_summary_rows, store_label_text
 from src.services.csv_export import csv_response, format_taipei, iter_csv
 from src.services.customer_service import VIP_TIER_NAME_MAP, CustomerService
 from src.services.inventory_service import InventoryService, ensure_locations
@@ -554,7 +554,7 @@ def _daily_row(row: DailySummaryRow) -> list:
     ]
 
 
-def export_daily_report(db: Session, *, payment_method: Optional[str], **filters):
+def export_daily_report(db: Session, *, payment_method: Optional[str | Sequence[str]] = None, **filters):
     rows = CheckoutService(db).daily_summary_rows(payment_method=payment_method, **filters)
     header = [*DAILY_COLUMNS, *[label for label, _types in PAYMENT_COLUMNS]]
     return csv_response(iter_csv(header, (_daily_row(row) for row in rows)), "每日報表")
@@ -566,13 +566,13 @@ def _monthly_row(month: str, row: DailySummaryRow) -> list:
     return cells
 
 
-def export_monthly_report(db: Session, *, month: str, payment_method: Optional[str], **filters):
+def export_monthly_report(db: Session, *, month: str, payment_method: Optional[str | Sequence[str]] = None, **filters):
     first, last = parse_year_month(month)
     rows = CheckoutService(db).daily_summary_rows(
         payment_method=payment_method,
         **{**filters, "business_date": None, "business_date_from": first, "business_date_to": last},
     )
-    store_label = (filters.get("store_name") or "").strip() or "全部門市"
+    store_label = store_label_text(filters.get("store_name"))
     row = _sum_summary_rows(rows, store_label=store_label, day=first)
     header = [*DAILY_COLUMNS, *[label for label, _types in PAYMENT_COLUMNS]]
     return csv_response(iter_csv(header, [_monthly_row(f"{first.year:04d}-{first.month:02d}", row)]), "每月報表")

@@ -1,4 +1,4 @@
-"""日報與月報的 pointsRedemption：點數折抵品項、淨件數、折扣金額。"""
+"""日報與月報的 pointsRedemption：兌換與退貨分開列，不互相抵銷。"""
 
 from datetime import date
 
@@ -36,11 +36,41 @@ def _monthly(client, headers, month: str = MONTH, **params) -> dict:
     return response.json()
 
 
+def _item(product_id: str, sku: str, *, quantity: int, discount: int, is_return: bool) -> dict:
+    return {
+        "productId": product_id,
+        "sku": sku,
+        "name": f"車 {sku}",
+        "isReturn": is_return,
+        "quantity": quantity,
+        "discountAmount": discount,
+    }
+
+
+def _expected(items: list[dict]) -> dict:
+    redeemed = [item for item in items if not item["isReturn"]]
+    returned = [item for item in items if item["isReturn"]]
+    redeemed_quantity = sum(item["quantity"] for item in redeemed)
+    redeemed_discount = sum(item["discountAmount"] for item in redeemed)
+    returned_quantity = sum(item["quantity"] for item in returned)
+    returned_discount = sum(item["discountAmount"] for item in returned)
+    return {
+        "items": items,
+        "redeemedQuantity": redeemed_quantity,
+        "redeemedDiscountAmount": redeemed_discount,
+        "returnedQuantity": returned_quantity,
+        "returnedDiscountAmount": returned_discount,
+        "totalQuantity": redeemed_quantity + returned_quantity,
+        "totalDiscountAmount": redeemed_discount + returned_discount,
+    }
+
+
 def _assert_matches_points_total(body: dict) -> None:
     redemption = body["pointsRedemption"]
+    assert redemption == _expected(redemption["items"])
     assert redemption["totalDiscountAmount"] == body["totalPointsDiscountAmount"]
-    assert redemption["totalQuantity"] == sum(item["quantity"] for item in redemption["items"])
-    assert redemption["totalDiscountAmount"] == sum(item["discountAmount"] for item in redemption["items"])
+    assert redemption["returnedQuantity"] <= 0
+    assert redemption["returnedDiscountAmount"] <= 0
 
 
 def _return_one(client, headers, sale: dict, amount: int) -> dict:
@@ -63,11 +93,7 @@ def test_empty_reports_include_an_empty_points_block(client, google_jwks):
     daily = _daily(client, headers, DAY)
     monthly = _monthly(client, headers)
     for body in (daily, monthly):
-        assert body["pointsRedemption"] == {
-            "items": [],
-            "totalQuantity": 0,
-            "totalDiscountAmount": 0,
-        }
+        assert body["pointsRedemption"] == _expected([])
         _assert_matches_points_total(body)
 
 
@@ -133,21 +159,23 @@ def test_daily_lists_redeemed_items_and_ignores_other_discounts(client, google_j
     assert body["pointsRedemption"]["totalQuantity"] == 5
     assert body["pointsRedemption"]["totalDiscountAmount"] == 720 + 400 + 360
     assert body["pointsRedemption"]["items"] == [
-        {"productId": priced, "sku": "SKU-PTS-A", "name": "車 SKU-PTS-A", "quantity": 2, "discountAmount": 720},
-        {"productId": cheap, "sku": "SKU-PTS-B", "name": "車 SKU-PTS-B", "quantity": 2, "discountAmount": 400},
-        {"productId": cut_again, "sku": "SKU-PTS-C", "name": "車 SKU-PTS-C", "quantity": 1, "discountAmount": 360},
+        _item(priced, "SKU-PTS-A", quantity=2, discount=720, is_return=False),
+        _item(cheap, "SKU-PTS-B", quantity=2, discount=400, is_return=False),
+        _item(cut_again, "SKU-PTS-C", quantity=1, discount=360, is_return=False),
     ]
+    assert body["pointsRedemption"]["returnedQuantity"] == 0
+    assert body["pointsRedemption"]["returnedDiscountAmount"] == 0
 
     store = _daily(client, headers, DAY, storeName=STORE)
     _assert_matches_points_total(store)
     assert store["pointsRedemption"]["items"] == [
-        {"productId": priced, "sku": "SKU-PTS-A", "name": "車 SKU-PTS-A", "quantity": 2, "discountAmount": 720},
-        {"productId": cheap, "sku": "SKU-PTS-B", "name": "車 SKU-PTS-B", "quantity": 1, "discountAmount": 200},
-        {"productId": cut_again, "sku": "SKU-PTS-C", "name": "車 SKU-PTS-C", "quantity": 1, "discountAmount": 360},
+        _item(priced, "SKU-PTS-A", quantity=2, discount=720, is_return=False),
+        _item(cheap, "SKU-PTS-B", quantity=1, discount=200, is_return=False),
+        _item(cut_again, "SKU-PTS-C", quantity=1, discount=360, is_return=False),
     ]
     other = _daily(client, headers, OTHER_DAY, storeName=STORE)
     assert other["pointsRedemption"]["items"] == [
-        {"productId": priced, "sku": "SKU-PTS-A", "name": "車 SKU-PTS-A", "quantity": 1, "discountAmount": 360},
+        _item(priced, "SKU-PTS-A", quantity=1, discount=360, is_return=False),
     ]
 
 
@@ -193,54 +221,62 @@ def test_returns_hit_the_return_day_and_store_and_drop_full_offsets(client, goog
 
     day = _daily(client, headers, DAY)
     _assert_matches_points_total(day)
-    # 賣 2 退 1；同一天整筆退光的品項不列出。隔天在別門市的退貨不算回今天。
-    assert day["pointsRedemption"] == {
-        "items": [
-            {"productId": priced, "sku": "SKU-RET-A", "name": "車 SKU-RET-A", "quantity": 1, "discountAmount": 360},
-        ],
-        "totalQuantity": 1,
-        "totalDiscountAmount": 360,
-    }
+    # 同一天的兌換與退貨各列一筆，整筆退光也不抵銷掉。隔天在別門市的退貨不算回今天。
+    assert day["pointsRedemption"] == _expected([
+        _item(priced, "SKU-RET-A", quantity=2, discount=720, is_return=False),
+        _item(priced, "SKU-RET-A", quantity=-1, discount=-360, is_return=True),
+        _item(wiped, "SKU-RET-B", quantity=1, discount=360, is_return=False),
+        _item(wiped, "SKU-RET-B", quantity=-1, discount=-360, is_return=True),
+    ])
     store_day = _daily(client, headers, DAY, storeName=STORE)
     assert store_day["pointsRedemption"] == day["pointsRedemption"]
 
     nxt = _daily(client, headers, NEXT_DAY)
     _assert_matches_points_total(nxt)
-    assert nxt["pointsRedemption"]["totalQuantity"] == 0
-    assert nxt["pointsRedemption"]["totalDiscountAmount"] == -360 + 300
-    assert nxt["pointsRedemption"]["items"] == [
-        {"productId": priced, "sku": "SKU-RET-A", "name": "車 SKU-RET-A", "quantity": -1, "discountAmount": -360},
-        {"productId": later, "sku": "SKU-RET-C", "name": "車 SKU-RET-C", "quantity": 1, "discountAmount": 300},
-    ]
+    assert nxt["pointsRedemption"] == _expected([
+        _item(priced, "SKU-RET-A", quantity=-1, discount=-360, is_return=True),
+        _item(later, "SKU-RET-C", quantity=1, discount=300, is_return=False),
+    ])
     assert _daily(client, headers, NEXT_DAY, storeName=STORE)["pointsRedemption"]["items"] == [
-        {"productId": later, "sku": "SKU-RET-C", "name": "車 SKU-RET-C", "quantity": 1, "discountAmount": 300},
+        _item(later, "SKU-RET-C", quantity=1, discount=300, is_return=False),
     ]
     assert _daily(client, headers, NEXT_DAY, storeName=OTHER_STORE)["pointsRedemption"]["items"] == [
-        {"productId": priced, "sku": "SKU-RET-A", "name": "車 SKU-RET-A", "quantity": -1, "discountAmount": -360},
+        _item(priced, "SKU-RET-A", quantity=-1, discount=-360, is_return=True),
     ]
 
     month = _monthly(client, headers)
     _assert_matches_points_total(month)
-    # 6 月內 A 賣 2 退 2，淨額 0 不列出；5/31 的 C 不算進 6 月。
-    assert month["pointsRedemption"] == {
-        "items": [
-            {"productId": later, "sku": "SKU-RET-C", "name": "車 SKU-RET-C", "quantity": 1, "discountAmount": 300},
-        ],
-        "totalQuantity": 1,
-        "totalDiscountAmount": 300,
-    }
-    daily_qty = 0
-    daily_discount = 0
+    # 6 月內 A 賣 2 退 2、B 賣 1 退 1，兩邊都保留；5/31 的 C 不算進 6 月。
+    assert month["pointsRedemption"] == _expected([
+        _item(priced, "SKU-RET-A", quantity=2, discount=720, is_return=False),
+        _item(priced, "SKU-RET-A", quantity=-2, discount=-720, is_return=True),
+        _item(wiped, "SKU-RET-B", quantity=1, discount=360, is_return=False),
+        _item(wiped, "SKU-RET-B", quantity=-1, discount=-360, is_return=True),
+        _item(later, "SKU-RET-C", quantity=1, discount=300, is_return=False),
+    ])
+    daily_qty = daily_discount = 0
+    daily_redeemed_qty = daily_returned_qty = 0
+    daily_redeemed_discount = daily_returned_discount = 0
     for offset in range(1, 31):
         one = _daily(client, headers, date(2026, 6, offset))
         _assert_matches_points_total(one)
-        daily_qty += one["pointsRedemption"]["totalQuantity"]
-        daily_discount += one["pointsRedemption"]["totalDiscountAmount"]
+        block = one["pointsRedemption"]
+        daily_qty += block["totalQuantity"]
+        daily_discount += block["totalDiscountAmount"]
+        daily_redeemed_qty += block["redeemedQuantity"]
+        daily_returned_qty += block["returnedQuantity"]
+        daily_redeemed_discount += block["redeemedDiscountAmount"]
+        daily_returned_discount += block["returnedDiscountAmount"]
     assert (daily_qty, daily_discount) == (1, 300)
+    month_block = month["pointsRedemption"]
+    assert month_block["redeemedQuantity"] == daily_redeemed_qty == 4
+    assert month_block["returnedQuantity"] == daily_returned_qty == -3
+    assert month_block["redeemedDiscountAmount"] == daily_redeemed_discount == 1380
+    assert month_block["returnedDiscountAmount"] == daily_returned_discount == -1080
 
     may_body = _monthly(client, headers, "2026-05")
     assert may_body["pointsRedemption"]["items"] == [
-        {"productId": later, "sku": "SKU-RET-C", "name": "車 SKU-RET-C", "quantity": 1, "discountAmount": 300},
+        _item(later, "SKU-RET-C", quantity=1, discount=300, is_return=False),
     ]
     _assert_matches_points_total(may_body)
 
@@ -269,23 +305,70 @@ def test_payment_filter_limits_points_lines_the_same_way_as_the_points_total(cli
     for body in (everything, cash, line):
         _assert_matches_points_total(body)
 
-    assert everything["pointsRedemption"]["totalQuantity"] == 2
-    assert everything["pointsRedemption"]["totalDiscountAmount"] == 720
-    assert cash["pointsRedemption"] == {
-        "items": [
-            {"productId": cash_product, "sku": "SKU-PAY-CASH", "name": "車 SKU-PAY-CASH", "quantity": 1, "discountAmount": 360},
-        ],
-        "totalQuantity": 1,
-        "totalDiscountAmount": 360,
-    }
-    assert line["pointsRedemption"] == {
-        "items": [
-            {"productId": line_product, "sku": "SKU-PAY-LINE", "name": "車 SKU-PAY-LINE", "quantity": 1, "discountAmount": 360},
-        ],
-        "totalQuantity": 1,
-        "totalDiscountAmount": 360,
-    }
+    assert everything["pointsRedemption"] == _expected([
+        _item(cash_product, "SKU-PAY-CASH", quantity=2, discount=720, is_return=False),
+        _item(cash_product, "SKU-PAY-CASH", quantity=-1, discount=-360, is_return=True),
+        _item(line_product, "SKU-PAY-LINE", quantity=1, discount=360, is_return=False),
+    ])
+    assert cash["pointsRedemption"] == _expected([
+        _item(cash_product, "SKU-PAY-CASH", quantity=2, discount=720, is_return=False),
+        _item(cash_product, "SKU-PAY-CASH", quantity=-1, discount=-360, is_return=True),
+    ])
+    assert line["pointsRedemption"] == _expected([
+        _item(line_product, "SKU-PAY-LINE", quantity=1, discount=360, is_return=False),
+    ])
 
     month_cash = _monthly(client, headers, paymentMethod="cash")
     _assert_matches_points_total(month_cash)
     assert month_cash["pointsRedemption"] == cash["pointsRedemption"]
+
+
+def test_month_lists_a_later_return_separately_from_the_redemption(client, google_jwks):
+    headers, _token = _ready(client, google_jwks)
+    product = _product(client, headers, "SKU-DEC", 500)
+    sale = _checkout(client, headers, {
+        "items": [{"productId": product, "quantity": 2, "unitPrice": 140, "pointsDiscountApplied": True}],
+        "payments": _cash(280),
+    })
+    partial = _return_one(client, headers, sale, -140)
+    same_day = _product(client, headers, "SKU-DEC-SAME", 500)
+    same_sale = _checkout(client, headers, {
+        "items": [{"productId": same_day, "quantity": 1, "unitPrice": 140, "pointsDiscountApplied": True}],
+        "payments": _cash(140),
+    })
+    same_return = _return_one(client, headers, same_sale, -140)
+
+    sale_day = date(2026, 12, 3)
+    return_day = date(2026, 12, 7)
+    _place_on_day(sale["id"], sale_day)
+    _place_on_day(same_sale["id"], sale_day)
+    _place_on_day(same_return["id"], sale_day)
+    _place_on_day(partial["id"], return_day)
+
+    opened = _daily(client, headers, sale_day)
+    _assert_matches_points_total(opened)
+    assert opened["pointsRedemption"] == _expected([
+        _item(product, "SKU-DEC", quantity=2, discount=720, is_return=False),
+        _item(same_day, "SKU-DEC-SAME", quantity=1, discount=360, is_return=False),
+        _item(same_day, "SKU-DEC-SAME", quantity=-1, discount=-360, is_return=True),
+    ])
+
+    later = _daily(client, headers, return_day)
+    assert later["pointsRedemption"] == _expected([
+        _item(product, "SKU-DEC", quantity=-1, discount=-360, is_return=True),
+    ])
+
+    month = _monthly(client, headers, "2026-12")
+    _assert_matches_points_total(month)
+    assert month["pointsRedemption"] == _expected([
+        _item(product, "SKU-DEC", quantity=2, discount=720, is_return=False),
+        _item(product, "SKU-DEC", quantity=-1, discount=-360, is_return=True),
+        _item(same_day, "SKU-DEC-SAME", quantity=1, discount=360, is_return=False),
+        _item(same_day, "SKU-DEC-SAME", quantity=-1, discount=-360, is_return=True),
+    ])
+    assert month["pointsRedemption"]["redeemedQuantity"] == 3
+    assert month["pointsRedemption"]["redeemedDiscountAmount"] == 1080
+    assert month["pointsRedemption"]["returnedQuantity"] == -2
+    assert month["pointsRedemption"]["returnedDiscountAmount"] == -720
+    assert month["pointsRedemption"]["totalQuantity"] == 1
+    assert month["pointsRedemption"]["totalDiscountAmount"] == 360

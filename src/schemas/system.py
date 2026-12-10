@@ -43,6 +43,16 @@ class UpdateStoreProductScopeRequest(BaseModel):
     product_scope: Literal["all", "list"] = Field(..., alias="productScope")
 
 
+class CashierChoiceDto(BaseModel):
+    """報表收銀員按鈕。name 是白名單顯示名稱；空白時前端改顯示 email。"""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    id: str
+    email: str
+    name: Optional[str] = None
+
+
 class OAuthAccountDto(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 

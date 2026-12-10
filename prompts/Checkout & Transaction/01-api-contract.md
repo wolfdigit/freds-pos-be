@@ -173,7 +173,9 @@ The `201` body is the calculated `order` only. There is no invoice and no receip
 | `businessDate` | — | `YYYY-MM-DD` Taipei business day: `createdAt` in [00:00 `Asia/Taipei`, next day 00:00 `Asia/Taipei`). ANDed with `startDate`/`endDate`. The daily report uses it |
 | `minAmount` | — | `totalAmount ≥` |
 | `maxAmount` | — | `totalAmount ≤` |
-| `storeName` | — | `branchId =` this store. Blank = all stores. Unknown store → `404 STORE_NOT_FOUND`. Daily report store buttons use it |
+| `storeName` | — | Repeat for more than one store (OR). Omitted, blank, or `all` = every store. `__none__` = no rows. Unknown store → `404 STORE_NOT_FOUND`. Daily report store buttons use it |
+| `paymentMethod` | — | Repeat for more than one tender (OR): an order matches when it uses any selected tender. Omitted, blank, or `all` = every tender. `__none__` = no rows. Unknown tender → `422 INVALID_PAYMENT` |
+| `cashierId` | — | Repeat for more than one oauth account id (OR). Omitted, blank, or `all` = every cashier. `__none__` = no rows. Unknown id → `404 CASHIER_NOT_FOUND`. Report cashier buttons send the id; the label is the whitelist display name, or the email when that name is blank |
 | `status` | missing or `all` | Exact status filter |
 | `page` | `1` | ≥ 1 |
 | `pageSize` | `20` | Max `100` |
