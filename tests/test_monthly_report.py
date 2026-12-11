@@ -290,7 +290,8 @@ def test_monthly_csv_one_summary_row(client, google_jwks):
     body = _monthly(client, headers, storeName="奇可門市").json()
     assert row[columns["營業額"]] == str(body["totalRevenue"])
     assert row[columns["訂單數"]] == str(body["totalOrdersCount"])
-    assert row[columns["折讓"]] == str(body["totalDiscountAmount"])
+    # CSV 的「價格調整」與 API 的 totalDiscountAmount 反號：API 減價為正，CSV 減價為負（與結帳相同）。
+    assert row[columns["價格調整"]] == str(-body["totalDiscountAmount"] or 0)
     assert row[columns["點數折抵"]] == str(body["totalPointsDiscountAmount"])
     assert row[columns["退貨金額"]] == str(body["totalRefundAmount"])
     assert row[columns["現金淨額"]] == str(body["totalCashAmount"])
