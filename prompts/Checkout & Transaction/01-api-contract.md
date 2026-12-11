@@ -65,7 +65,7 @@ Writable `type` values on `POST /checkout/orders` (sales and refunds):
 
 `cash` | `bank_transfer_ctbc` | `bank_transfer_ubot` | `credit_card_physical` | `credit_card_online` | `line_pay` | `cod`
 
-A migration converts existing `credit_card` rows to `credit_card_physical` (and the default name `信用卡` to `信用卡(實體)`) and `bank_transfer` rows to `bank_transfer_ctbc` (and the default name `銀行轉帳` to `轉帳(中信)`). Custom names are left unchanged. Those two legacy types are not accepted on a new checkout or refund.
+A migration converts existing `credit_card` rows to `credit_card_physical` (and the default name `信用卡` to `信用卡(實體)`) and `bank_transfer` rows to `bank_transfer_ctbc` (and the default name `銀行轉帳` to `轉帳(中信)`). A later migration renames the default transfer names `轉帳(中信)` / `轉帳(中信)退款` to `中信轉帳` / `中信轉帳退款`, and `轉帳(聯邦)` / `轉帳(聯邦)退款` to `聯邦轉帳` / `聯邦轉帳退款`. Custom names are left unchanged. Those two legacy types are not accepted on a new checkout or refund. Current display names are `現金支付`, `中信轉帳`, `聯邦轉帳`, `信用卡付款`, `官網刷卡`, `LINE Pay`, `貨到付款` (refunds append `退款`). A later migration also renames stored default names `現金` / `現金退款` to `現金支付` / `現金支付退款`, and `信用卡` / `信用卡退款` to `信用卡付款` / `信用卡付款退款`. `信用卡(實體)` and other custom names stay unchanged.
 
 | Field | Type | Notes |
 |-------|------|--------|
