@@ -32,6 +32,8 @@ from src.schemas.checkout import (
     DailyReportPaymentStat,
     DailyReportResponse,
     MonthlyReportResponse,
+    PointsRedemptionItem,
+    PointsRedemptionReport,
     CreateOrderItem,
     CreateOrderRequest,
     OrderStatus,
@@ -258,20 +260,31 @@ def _report_totals(row: "DailySummaryRow") -> dict:
     )
 
 
-def _to_daily_report(row: "DailySummaryRow", counts: dict, payment_types: Optional[list[str]]) -> DailyReportResponse:
+def _to_daily_report(
+    row: "DailySummaryRow",
+    counts: dict,
+    payment_types: Optional[list[str]],
+    points: PointsRedemptionReport,
+) -> DailyReportResponse:
     return DailyReportResponse(
         date=row.day,
         paymentStats=_payment_stats(row, counts, payment_types),
+        pointsRedemption=points,
         **_report_totals(row),
     )
 
 
 def _to_monthly_report(
-    month: str, row: "DailySummaryRow", counts: dict, payment_types: Optional[list[str]]
+    month: str,
+    row: "DailySummaryRow",
+    counts: dict,
+    payment_types: Optional[list[str]],
+    points: PointsRedemptionReport,
 ) -> MonthlyReportResponse:
     return MonthlyReportResponse(
         month=month,
         paymentStats=_payment_stats(row, counts, payment_types),
+        pointsRedemption=points,
         **_report_totals(row),
     )
 
@@ -978,7 +991,8 @@ class CheckoutService:
         pay_types = payment_scope(payment_method)
         row = self.daily_summary_rows(payment_method=pay_types, **filters)[0]
         counts = self._payment_line_counts(payment_method=pay_types, **filters)
-        return _to_daily_report(row, counts, pay_types)
+        points = self._points_redemption(payment_method=pay_types, **filters)
+        return _to_daily_report(row, counts, pay_types, points)
 
     def monthly_report(self, *, month: str, payment_method: Optional[str | Sequence[str]] = None, **filters) -> MonthlyReportResponse:
         """SQL 加總的當月報表，語意與 daily_report 相同，範圍是該月所有台北營業日。"""
@@ -996,7 +1010,81 @@ class CheckoutService:
         store_label = store_label_text(filters.get("store_name"))
         row = _sum_summary_rows(rows, store_label=store_label, day=first)
         counts = self._payment_line_counts(payment_method=pay_types, **filters)
-        return _to_monthly_report(f"{first.year:04d}-{first.month:02d}", row, counts, pay_types)
+        points = self._points_redemption(payment_method=pay_types, **filters)
+        return _to_monthly_report(f"{first.year:04d}-{first.month:02d}", row, counts, pay_types, points)
+
+    def _points_redemption(self, *, payment_method: Optional[str | Sequence[str]] = None, **filters) -> PointsRedemptionReport:
+        """該期間用點數折抵的品項。兌換與退貨分開列，不互相抵銷。
+
+        一列算點數兌換，當且僅當 checkout_order_item.points_discount_applied 為真。
+        折扣 = min(原價, 360) × 數量，與 totalPointsDiscountAmount 相同，不含扣完點數後的手動改價。
+        數量 > 0 是兌換，數量 < 0 是退貨。同一商品兩邊都有時列成兩筆，兌換在前。
+        退貨算在退貨單自己的營業日與結帳門市，不回寫原銷售日。數量與折扣維持正負號。
+        付款方式篩選跟點數總額一樣。某一邊件數與折扣都是 0 時，那一筆不列出。
+        """
+        _base, revenue, _pay_types = self._payment_split(payment_method, **filters)
+        is_return = case((CheckoutOrderItem.quantity < 0, 1), else_=0)
+        rows = self.db.execute(
+            select(
+                CheckoutOrderItem.product_id,
+                CheckoutOrderItem.sku,
+                CheckoutOrderItem.name,
+                is_return,
+                func.coalesce(func.sum(CheckoutOrderItem.quantity), 0),
+                func.coalesce(func.sum(_points_discount_sql()), 0),
+            )
+            .select_from(revenue)
+            .join(CheckoutOrderItem, CheckoutOrderItem.order_id == revenue.c.id)
+            .where(CheckoutOrderItem.points_discount_applied.is_(True))
+            .group_by(
+                CheckoutOrderItem.product_id,
+                CheckoutOrderItem.sku,
+                CheckoutOrderItem.name,
+                is_return,
+            )
+            .order_by(
+                CheckoutOrderItem.sku,
+                CheckoutOrderItem.name,
+                CheckoutOrderItem.product_id,
+                is_return,
+            )
+        ).all()
+        items: List[PointsRedemptionItem] = []
+        redeemed_quantity = 0
+        redeemed_discount = 0
+        returned_quantity = 0
+        returned_discount = 0
+        for product_id, sku, name, returned, quantity, discount in rows:
+            qty = int(quantity or 0)
+            amount = int(discount or 0)
+            if qty == 0 and amount == 0:
+                continue
+            is_return_row = bool(returned)
+            items.append(
+                PointsRedemptionItem(
+                    productId=product_id,
+                    sku=sku,
+                    name=name,
+                    isReturn=is_return_row,
+                    quantity=qty,
+                    discountAmount=amount,
+                )
+            )
+            if is_return_row:
+                returned_quantity += qty
+                returned_discount += amount
+            else:
+                redeemed_quantity += qty
+                redeemed_discount += amount
+        return PointsRedemptionReport(
+            items=items,
+            redeemedQuantity=redeemed_quantity,
+            redeemedDiscountAmount=redeemed_discount,
+            returnedQuantity=returned_quantity,
+            returnedDiscountAmount=returned_discount,
+            totalQuantity=redeemed_quantity + returned_quantity,
+            totalDiscountAmount=redeemed_discount + returned_discount,
+        )
 
     def _payment_line_counts(self, *, payment_method: Optional[str | Sequence[str]] = None, **filters) -> dict[str, int]:
         """付款列數（不是訂單數），篩選規則與 daily_summary_rows 的付款加總相同。"""

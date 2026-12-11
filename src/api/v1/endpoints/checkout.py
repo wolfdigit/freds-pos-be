@@ -280,7 +280,7 @@ def get_daily_report(
     db: Session = Depends(get_db),
     _user=Depends(require_business_user),
 ) -> DailyReportResponse:
-    """SQL 加總的當日報表。訂單明細請用 GET /checkout/orders?businessDate=&page=&pageSize=。"""
+    """SQL 加總的當日報表。pointsRedemption 把兌換與退貨分開列（退貨算在退貨單的營業日）。訂單明細請用 GET /checkout/orders?businessDate=&page=&pageSize=。"""
     status_value = status_filter.value if status_filter is not None else None
     return CheckoutService(db).daily_report(
         payment_method=payment_methods,
@@ -373,7 +373,7 @@ def get_monthly_report(
     db: Session = Depends(get_db),
     _user=Depends(require_business_user),
 ) -> MonthlyReportResponse:
-    """SQL 加總的當月報表。訂單明細請用 GET /checkout/orders?month=&page=&pageSize=。"""
+    """SQL 加總的當月報表。pointsRedemption 把兌換與退貨分開列，不互相抵銷。訂單明細請用 GET /checkout/orders?month=&page=&pageSize=。"""
     status_value = status_filter.value if status_filter is not None else None
     return CheckoutService(db).monthly_report(
         month=_require_month(month),
