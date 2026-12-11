@@ -32,13 +32,13 @@ Same query as `GET /api/v1/checkout/orders`: `customerId`, `orderNumber`, `produ
 
 `detail` may be omitted, `false`, or `true`. All three return the same file: one row per order line, newest order first, with the order fields repeated on every line. Filename prefix `銷售訂單`.
 
-Order fields, repeated on each line: `訂單編號`, `建立時間`, `更新時間`, `門市`, `收銀員`, `建檔人員`, `更新人員`, `訂單狀態`, `會員姓名`, `會員電話`, `會員等級`, `商品小計(改價後)`, `手動改價折讓`, `點數折抵總額`, `運費`, `實收總額`, `付款方式`, `現金`, `轉帳(中信)`, `轉帳(聯邦)`, `信用卡`, `官網刷卡`, `LINE Pay`, `貨到付款`, `付款交易參考碼`, `曾更改付款方式`, `訂單退貨總件數`, `訂單備註`.
+Order fields, repeated on each line: `訂單編號`, `建立時間`, `更新時間`, `門市`, `收銀員`, `建檔人員`, `更新人員`, `訂單狀態`, `會員姓名`, `會員電話`, `會員等級`, `商品小計(改價後)`, `手動改價折讓`, `點數折抵總額`, `運費`, `實收總額`, `付款方式`, `現金支付`, `中信轉帳`, `聯邦轉帳`, `信用卡付款`, `官網刷卡`, `LINE Pay`, `貨到付款`, `付款交易參考碼`, `曾更改付款方式`, `訂單退貨總件數`, `訂單備註`.
 
 Line fields: `SKU`, `條碼`, `廠牌`, `比例`, `品名`, `數量`, `定價(改價前)`, `成交單價(改價後)`, `是否手動改價`, `改價原因`, `品項小計(改價後)`, `是否點數折抵`, `品項點數折抵金額`, `預購取貨`, `是否退貨列`, `已退貨數量`, `退貨回補庫存`, `退貨原因`, `原訂單編號`, `扣庫地點`, `品項備註`.
 
 - 訂單狀態: `正常完成` / `部分已退款` / `已全額退款`
 - 會員等級 is the bound customer's current tier (`普通` / `待觀察` / `封鎖`). Empty when the order has no `customerId`
-- 付款方式 joins tenders with `、` (`現金 300、LINE Pay 200`). The seven amount columns are the same tenders split out. Legacy `credit_card` folds into `信用卡` and `bank_transfer` into `轉帳(中信)`
+- 付款方式 joins tenders with `、` (`現金支付 300、LINE Pay 200`). The seven amount columns are the same tenders split out. Legacy `credit_card` folds into `信用卡付款` and `bank_transfer` into `中信轉帳`
 - 付款交易參考碼 joins non-empty `transactionRef` values with `、`
 - 曾更改付款方式 is `是` when the order has a payment-change record
 - 訂單退貨總件數 is `returnedQuantity` on this order's sale lines, plus the absolute quantity of its return lines
@@ -76,13 +76,13 @@ Same order filters as `GET /api/v1/checkout/orders` (including `businessDate`, r
 
 One row per Asia/Taipei business date, oldest first. When both `startDate` and `endDate` are set and the span is at most 366 days, every date in that half-open range is included (empty days are zeros). `endDate` at Taipei midnight is exclusive.
 
-`日期`, `門市`, `營業額`, `訂單數`, `銷售件數`, `折讓`, `點數折抵`, `運費總計`, `毛銷售額(改價前)`, `淨銷售件數`, `客單價`, `退貨件數`, `退貨單數`, `退貨金額`, `現金淨額`, `現金流入`, `現金流出`, `現金`, `轉帳(中信)`, `轉帳(聯邦)`, `信用卡`, `官網刷卡`, `LINE Pay`, `貨到付款`
+`日期`, `門市`, `營業額`, `訂單數`, `銷售件數`, `折讓`, `點數折抵`, `運費總計`, `毛銷售額(改價前)`, `淨銷售件數`, `客單價`, `退貨件數`, `退貨單數`, `退貨金額`, `現金淨額`, `現金流入`, `現金流出`, `現金支付`, `中信轉帳`, `聯邦轉帳`, `信用卡付款`, `官網刷卡`, `LINE Pay`, `貨到付款`
 
 - 日期 is `YYYY-MM-DD`. 門市 is the selected store names joined with `、`, `全部門市` when unrestricted, or `無門市` when `__none__`
 - 營業額 / 訂單數 / 銷售件數 / 折讓 / 點數折抵 / 運費總計 / 毛銷售額(改價前) and the payment columns follow the reports page: with selected payment methods, only orders that use any of those tenders. 毛銷售額(改價前) is `originalPrice × quantity` on positive lines
 - 淨銷售件數 is 銷售件數 minus 退貨件數. 客單價 is 營業額 / 訂單數 rounded half away from zero, or blank when 訂單數 is 0
 - 退貨件數 / 退貨單數 / 退貨金額 / 現金淨額 / 現金流入 / 現金流出 ignore `paymentMethod` (the on-screen “全天” figures) but still honor the other filters
-- Payment columns are tender sums. `credit_card` folds into `信用卡` and `bank_transfer` into `轉帳(中信)`
+- Payment columns are tender sums. `credit_card` folds into `信用卡付款` and `bank_transfer` into `中信轉帳`
 
 ## 會員清單
 

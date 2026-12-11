@@ -140,10 +140,10 @@ _FK_PRODUCT_ID_RE = re.compile(r"Key \(product_id\)=\(([^)]*)\)")
 
 # 付款方式顯示名稱，跟前端 PAYMENT_METHOD_LABELS 一致。事後更改付款方式時由這裡重新產生 name。
 PAYMENT_METHOD_LABELS = {
-    PaymentMethodType.CASH.value: "現金",
-    PaymentMethodType.BANK_TRANSFER_CTBC.value: "轉帳(中信)",
-    PaymentMethodType.BANK_TRANSFER_UBOT.value: "轉帳(聯邦)",
-    PaymentMethodType.CREDIT_CARD_PHYSICAL.value: "信用卡",
+    PaymentMethodType.CASH.value: "現金支付",
+    PaymentMethodType.BANK_TRANSFER_CTBC.value: "中信轉帳",
+    PaymentMethodType.BANK_TRANSFER_UBOT.value: "聯邦轉帳",
+    PaymentMethodType.CREDIT_CARD_PHYSICAL.value: "信用卡付款",
     PaymentMethodType.CREDIT_CARD_ONLINE.value: "官網刷卡",
     PaymentMethodType.LINE_PAY.value: "LINE Pay",
     PaymentMethodType.COD.value: "貨到付款",
