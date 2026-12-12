@@ -412,3 +412,36 @@ def test_cross_month_points_return_hits_the_original_month(client, google_jwks):
     # 跨月退款區塊照舊列出這張退貨單。
     assert june["crossPeriodRefunds"]["count"] == 1
     assert _daily(client, headers, date(2026, 6, 2))["pointsRedemption"] == _expected([])
+
+
+def test_exchange_return_line_is_not_listed_as_a_points_return(client, google_jwks):
+    headers, _token = _ready(client, google_jwks)
+    redeemed = _product(client, headers, "SKU-EXC-A", 500)
+    other = _product(client, headers, "SKU-EXC-B", 500)
+    sale = _checkout(client, headers, {
+        "items": [{"productId": redeemed, "quantity": 1, "unitPrice": 140, "pointsDiscountApplied": True}],
+        "payments": _cash(140),
+    })
+    _place_on_day(sale["id"], DAY)
+    line = sale["items"][0]
+    exchange = _checkout(client, headers, {
+        "items": [
+            {
+                "productId": redeemed,
+                "quantity": -1,
+                "originalOrderId": sale["id"],
+                "originalOrderItemId": line["id"],
+            },
+            {"productId": other, "quantity": 1},
+        ],
+        "payments": _cash(360),
+    })
+    _place_on_day(exchange["id"], DAY)
+
+    body = _daily(client, headers, DAY)
+    _assert_matches_points_total(body)
+    # 換貨單裡的負數量列不算退貨，跟主報表的點數折抵一致。
+    assert body["pointsRedemption"] == _expected([
+        _item(redeemed, "SKU-EXC-A", quantity=1, discount=360, is_return=False),
+    ])
+    assert body["totalPointsDiscountAmount"] == 360

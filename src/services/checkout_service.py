@@ -1240,7 +1240,7 @@ class CheckoutService:
         折扣 = min(原價, 360) × 數量，與 totalPointsDiscountAmount 相同，不含扣完點數後的手動改價。
         數量 > 0 是兌換，數量 < 0 是退貨。同一商品兩邊都有時列成兩筆，兌換在前。
         退貨單（整張只有負數量列）跟主報表同一個規則：算原單的營業日與門市（見 _attributed_store、_attributed_business_date），
-        不是辦理當天。換貨單算它自己的營業日。數量與折扣維持正負號。
+        不是辦理當天。換貨單算它自己的營業日，其中的負數量列不算退貨（同 totalPointsDiscountAmount）。數量與折扣維持正負號。
         付款方式篩選跟點數總額一樣。某一邊件數與折扣都是 0 時，那一筆不列出。
         """
         _base, revenue, _pay_types = self._payment_split(payment_method, **filters)
@@ -1257,6 +1257,8 @@ class CheckoutService:
             .select_from(revenue)
             .join(CheckoutOrderItem, CheckoutOrderItem.order_id == revenue.c.id)
             .where(CheckoutOrderItem.points_discount_applied.is_(True))
+            # 換貨單（有正數量列）裡的負數量列不算退貨，跟 totalPointsDiscountAmount 一樣不列。
+            .where(or_(CheckoutOrderItem.quantity > 0, ~_has_positive_line(revenue.c.id)))
             .group_by(
                 CheckoutOrderItem.product_id,
                 CheckoutOrderItem.sku,
