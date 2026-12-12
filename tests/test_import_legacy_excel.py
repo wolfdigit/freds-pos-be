@@ -584,7 +584,7 @@ def test_orders_import_mapping_and_idempotency(tmp_path, db_url):
         m = items["QA-UNKNOWN"]
         assert (m.is_manual_price, m.price_diff_reason, m.original_price, m.unit_price) == (True, "議價", 300, 250)
         pays = {x.type: (x.name, x.amount) for x in db.scalars(select(CheckoutPayment).where(CheckoutPayment.order_id == o1.id))}
-        assert pays == {"cash": ("現金", 1000), "line_pay": ("LINE Pay", 455)}
+        assert pays == {"cash": ("現金支付", 1000), "line_pay": ("LINE Pay", 455)}
 
         assert (o2.branch_name, o2.note, o2.total_amount, o2.discount_amount) == ("官網", "待出貨", 700, -600)
         assert o2.business_date.isoformat() == "2026-03-01"

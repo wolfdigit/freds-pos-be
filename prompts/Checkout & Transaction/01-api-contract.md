@@ -65,7 +65,7 @@ Writable `type` values on `POST /checkout/orders` (sales and refunds):
 
 `cash` | `bank_transfer_ctbc` | `bank_transfer_ubot` | `credit_card_physical` | `credit_card_online` | `line_pay` | `cod`
 
-A migration converts existing `credit_card` rows to `credit_card_physical` (and the default name `信用卡` to `信用卡(實體)`) and `bank_transfer` rows to `bank_transfer_ctbc` (and the default name `銀行轉帳` to `轉帳(中信)`). Custom names are left unchanged. Those two legacy types are not accepted on a new checkout or refund.
+A migration converts existing `credit_card` rows to `credit_card_physical` (and the default name `信用卡` to `信用卡(實體)`) and `bank_transfer` rows to `bank_transfer_ctbc` (and the default name `銀行轉帳` to `轉帳(中信)`). A later migration renames the default transfer names `轉帳(中信)` / `轉帳(中信)退款` to `中信轉帳` / `中信轉帳退款`, and `轉帳(聯邦)` / `轉帳(聯邦)退款` to `聯邦轉帳` / `聯邦轉帳退款`. Custom names are left unchanged. Those two legacy types are not accepted on a new checkout or refund. Current display names are `現金支付`, `中信轉帳`, `聯邦轉帳`, `信用卡付款`, `官網刷卡`, `LINE Pay`, `貨到付款` (refunds append `退款`). A later migration also renames stored default names `現金` / `現金退款` to `現金支付` / `現金支付退款`, and `信用卡` / `信用卡退款` to `信用卡付款` / `信用卡付款退款`. `信用卡(實體)` and other custom names stay unchanged.
 
 | Field | Type | Notes |
 |-------|------|--------|
@@ -173,7 +173,9 @@ The `201` body is the calculated `order` only. There is no invoice and no receip
 | `businessDate` | — | `YYYY-MM-DD` Taipei business day: `createdAt` in [00:00 `Asia/Taipei`, next day 00:00 `Asia/Taipei`). ANDed with `startDate`/`endDate`. The daily report uses it |
 | `minAmount` | — | `totalAmount ≥` |
 | `maxAmount` | — | `totalAmount ≤` |
-| `storeName` | — | `branchId =` this store. Blank = all stores. Unknown store → `404 STORE_NOT_FOUND`. Daily report store buttons use it |
+| `storeName` | — | Repeat for more than one store (OR). Omitted, blank, or `all` = every store. `__none__` = no rows. Unknown store → `404 STORE_NOT_FOUND`. Daily report store buttons use it |
+| `paymentMethod` | — | Repeat for more than one tender (OR): an order matches when it uses any selected tender. Omitted, blank, or `all` = every tender. `__none__` = no rows. Unknown tender → `422 INVALID_PAYMENT` |
+| `cashierId` | — | Repeat for more than one oauth account id (OR). Omitted, blank, or `all` = every cashier. `__none__` = no rows. Unknown id → `404 CASHIER_NOT_FOUND`. Report cashier buttons send the id; the label is the whitelist display name, or the email when that name is blank |
 | `status` | missing or `all` | Exact status filter |
 | `page` | `1` | ≥ 1 |
 | `pageSize` | `20` | Max `100` |

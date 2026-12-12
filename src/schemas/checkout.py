@@ -247,6 +247,33 @@ class CrossPeriodRefunds(BaseModel):
     payment_stats: List[DailyReportPaymentStat] = Field(default_factory=list, alias="paymentStats")
 
 
+class PointsRedemptionItem(BaseModel):
+    """同一商品的兌換或退貨，兩邊分開，不互相抵銷。退貨的數量與折扣為負。"""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    product_id: str = Field(..., alias="productId")
+    sku: str
+    name: str
+    is_return: bool = Field(..., alias="isReturn")
+    quantity: int
+    discount_amount: int = Field(..., alias="discountAmount")
+
+
+class PointsRedemptionReport(BaseModel):
+    """點數兌換明細。兌換與退貨分開加總；total* 仍是淨額，與 totalPointsDiscountAmount 相同。"""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    items: List[PointsRedemptionItem]
+    redeemed_quantity: int = Field(..., alias="redeemedQuantity")
+    redeemed_discount_amount: int = Field(..., alias="redeemedDiscountAmount")
+    returned_quantity: int = Field(..., alias="returnedQuantity")
+    returned_discount_amount: int = Field(..., alias="returnedDiscountAmount")
+    total_quantity: int = Field(..., alias="totalQuantity")
+    total_discount_amount: int = Field(..., alias="totalDiscountAmount")
+
+
 class DailyReportResponse(BaseModel):
     """GET /checkout/reports/daily：當日加總，不含訂單明細（明細走分頁的 GET /checkout/orders）。"""
 
@@ -267,6 +294,7 @@ class DailyReportResponse(BaseModel):
     total_points_discount_amount: int = Field(..., alias="totalPointsDiscountAmount")
     payment_stats: List[DailyReportPaymentStat] = Field(..., alias="paymentStats")
     cross_period_refunds: CrossPeriodRefunds = Field(default_factory=CrossPeriodRefunds, alias="crossPeriodRefunds")
+    points_redemption: PointsRedemptionReport = Field(..., alias="pointsRedemption")
 
 
 class MonthlyReportResponse(BaseModel):
@@ -289,3 +317,4 @@ class MonthlyReportResponse(BaseModel):
     total_points_discount_amount: int = Field(..., alias="totalPointsDiscountAmount")
     payment_stats: List[DailyReportPaymentStat] = Field(..., alias="paymentStats")
     cross_period_refunds: CrossPeriodRefunds = Field(default_factory=CrossPeriodRefunds, alias="crossPeriodRefunds")
+    points_redemption: PointsRedemptionReport = Field(..., alias="pointsRedemption")

@@ -219,7 +219,7 @@ def test_cross_day_return_deducts_original_day_and_lists_on_processing_day(clien
     assert cross["refundAmount"] == 500
     assert cross["paymentStats"] == [{
         "type": "credit_card_physical",
-        "label": "信用卡",
+        "label": "信用卡付款",
         "count": 1,
         "totalAmount": -500,
         "percentage": 100.0,

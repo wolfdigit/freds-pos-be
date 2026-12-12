@@ -39,7 +39,7 @@ Adding to the cart, changing quantity, switching SKU, and manual price stay in `
 | `endDate` | `created_at <` (converted to UTC; no offset = UTC) |
 | `businessDate` | `created_at` in [that day 00:00 `Asia/Taipei`, next day 00:00 `Asia/Taipei`). Uses `created_at`, not the `business_date` column |
 | `minAmount` / `maxAmount` | Inclusive bounds on `total_amount` |
-| `storeName` | `branch_id` equals this store (the login store at checkout; a return counts toward the store that processed it). Blank = all stores. Unknown store → `404 STORE_NOT_FOUND` |
+| `storeName` | `branch_id` is one of these stores (repeat the parameter; OR). The login store at checkout; a return counts toward the store that processed it. Omitted, blank, or `all` = all stores. `__none__` = no rows. Unknown store → `404 STORE_NOT_FOUND` |
 | `status` | Exact, unless missing or `all` |
 
 Sort: `created_at DESC`, `id DESC`.

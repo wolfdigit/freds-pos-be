@@ -78,7 +78,7 @@ def test_change_cash_to_card_records_history(client, google_jwks):
     payment = body["payments"][0]
     assert payment == {
         "type": "credit_card_physical",
-        "name": "信用卡",
+        "name": "信用卡付款",
         "amount": 100,
         "transactionRef": None,
     }
@@ -93,7 +93,7 @@ def test_change_cash_to_card_records_history(client, google_jwks):
     assert change["reason"] == "客人改刷卡"
     assert change["before"] == [{"lineNo": 1, "type": "cash", "name": "現金", "amount": 100}]
     assert change["after"] == [
-        {"lineNo": 1, "type": "credit_card_physical", "name": "信用卡", "amount": 100}
+        {"lineNo": 1, "type": "credit_card_physical", "name": "信用卡付款", "amount": 100}
     ]
     changed_at = change["changedAt"].replace("Z", "+00:00")
     assert datetime.fromisoformat(changed_at).tzinfo is not None
@@ -154,7 +154,7 @@ def test_line_count_must_match_and_types_validated(client, google_jwks):
     payments = split.json()["payments"]
     assert [(p["type"], p["name"], p["amount"]) for p in payments] == [
         ("cash", "現金", 60),
-        ("bank_transfer_ubot", "轉帳(聯邦)", 40),
+        ("bank_transfer_ubot", "聯邦轉帳", 40),
     ]
 
 
@@ -265,7 +265,7 @@ def test_non_cash_to_cash_keeps_amount(client, google_jwks):
     db = SessionFactory()
     try:
         row = db.scalars(select(CheckoutPayment).where(CheckoutPayment.order_id == order["id"])).one()
-        assert (row.type, row.name, row.amount) == ("cash", "現金", 100)
+        assert (row.type, row.name, row.amount) == ("cash", "現金支付", 100)
     finally:
         db.close()
 

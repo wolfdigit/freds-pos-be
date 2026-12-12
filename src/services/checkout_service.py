@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import List, Optional, Sequence
 
-from sqlalchemy import and_, case, exists, func, or_, select
+from sqlalchemy import and_, case, exists, false as sql_false, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased, selectinload
 from sqlalchemy.sql.elements import ColumnElement
@@ -23,7 +23,7 @@ from src.models.checkout import (
 )
 from src.models.customer import Customer
 from src.models.product import Product
-from src.models.system import StoreBranch, StoreProduct
+from src.models.system import OAuthAccount, StoreBranch, StoreProduct
 from src.schemas.checkout import (
     CheckoutOrder as CheckoutOrderSchema,
     CheckoutOrderItem as CheckoutOrderItemSchema,
@@ -33,6 +33,8 @@ from src.schemas.checkout import (
     DailyReportPaymentStat,
     DailyReportResponse,
     MonthlyReportResponse,
+    PointsRedemptionItem,
+    PointsRedemptionReport,
     CreateOrderItem,
     CreateOrderRequest,
     OrderKind,
@@ -140,10 +142,10 @@ _FK_PRODUCT_ID_RE = re.compile(r"Key \(product_id\)=\(([^)]*)\)")
 
 # 付款方式顯示名稱，跟前端 PAYMENT_METHOD_LABELS 一致。事後更改付款方式時由這裡重新產生 name。
 PAYMENT_METHOD_LABELS = {
-    PaymentMethodType.CASH.value: "現金",
-    PaymentMethodType.BANK_TRANSFER_CTBC.value: "轉帳(中信)",
-    PaymentMethodType.BANK_TRANSFER_UBOT.value: "轉帳(聯邦)",
-    PaymentMethodType.CREDIT_CARD_PHYSICAL.value: "信用卡",
+    PaymentMethodType.CASH.value: "現金支付",
+    PaymentMethodType.BANK_TRANSFER_CTBC.value: "中信轉帳",
+    PaymentMethodType.BANK_TRANSFER_UBOT.value: "聯邦轉帳",
+    PaymentMethodType.CREDIT_CARD_PHYSICAL.value: "信用卡付款",
     PaymentMethodType.CREDIT_CARD_ONLINE.value: "官網刷卡",
     PaymentMethodType.LINE_PAY.value: "LINE Pay",
     PaymentMethodType.COD.value: "貨到付款",
@@ -156,15 +158,64 @@ def payment_name(payment_type: str, amount: int) -> str:
     return f"{label}退款" if amount < 0 else label
 
 
-def _with_payment_method(stmt, payment_method: Optional[str]):
-    pay = (payment_method or "").strip()
-    if not pay or pay == "all":
+_NONE_FILTER = "__none__"
+
+
+def scope_values(value: Optional[str | Sequence[str]]) -> Optional[list[str]]:
+    """None = 不限。[] = 沒有任何一筆。其餘是選到的值（OR）。空白與 all 忽略。"""
+    if value is None:
+        return None
+    raw = [value] if isinstance(value, str) else list(value)
+    if len(raw) == 0:
+        return []
+    names: list[str] = []
+    for item in raw:
+        text = (item or "").strip()
+        if not text or text == "all":
+            continue
+        names.append(text)
+    if not names:
+        return None
+    if all(name == _NONE_FILTER for name in names):
+        return []
+    seen: list[str] = []
+    for name in names:
+        if name == _NONE_FILTER or name in seen:
+            continue
+        seen.append(name)
+    return seen
+
+
+def payment_scope(value: Optional[str | Sequence[str]]) -> Optional[list[str]]:
+    names = scope_values(value)
+    if not names:
+        return names
+    unknown = [name for name in names if name not in PAYMENT_METHOD_LABELS]
+    if unknown:
+        _raise(422, BusinessErrorCode.INVALID_PAYMENT, "不支援的付款方式")
+    return names
+
+
+def store_label_text(store_name: Optional[str | Sequence[str]]) -> str:
+    names = scope_values(store_name)
+    if names is None:
+        return "全部門市"
+    if not names:
+        return "無門市"
+    return "、".join(names)
+
+
+def _with_payment_method(stmt, payment_method: Optional[str | Sequence[str]]):
+    pay_types = payment_scope(payment_method)
+    if pay_types is None:
         return stmt
+    if not pay_types:
+        return stmt.where(sql_false())
     return stmt.where(
         exists(
             select(CheckoutPayment.id).where(
                 CheckoutPayment.order_id == CheckoutOrder.id,
-                CheckoutPayment.type == pay,
+                CheckoutPayment.type.in_(pay_types),
             )
         )
     )
@@ -217,13 +268,12 @@ def order_kind(items) -> OrderKind:
     return OrderKind.SALE
 
 
-def _payment_stats(row: "DailySummaryRow", counts: dict, payment_method: Optional[str]) -> List[DailyReportPaymentStat]:
-    pay = (payment_method or "").strip()
+def _payment_stats(row: "DailySummaryRow", counts: dict, payment_types: Optional[list[str]]) -> List[DailyReportPaymentStat]:
     amounts = row.payments or {}
     positive = sum(max(0, int(amount or 0)) for amount in amounts.values())
     stats: List[DailyReportPaymentStat] = []
     for ptype, label in PAYMENT_METHOD_LABELS.items():
-        if pay and pay != "all" and ptype != pay:
+        if payment_types is not None and ptype not in payment_types:
             continue
         amount = int(amounts.get(ptype, 0) or 0)
         count = int(counts.get(ptype, 0) or 0)
@@ -260,23 +310,34 @@ def _report_totals(row: "DailySummaryRow") -> dict:
 
 
 def _to_daily_report(
-    row: "DailySummaryRow", counts: dict, payment_method: Optional[str], cross: CrossPeriodRefunds
+    row: "DailySummaryRow",
+    counts: dict,
+    payment_types: Optional[list[str]],
+    cross: CrossPeriodRefunds,
+    points: PointsRedemptionReport,
 ) -> DailyReportResponse:
     return DailyReportResponse(
         date=row.day,
-        paymentStats=_payment_stats(row, counts, payment_method),
+        paymentStats=_payment_stats(row, counts, payment_types),
         crossPeriodRefunds=cross,
+        pointsRedemption=points,
         **_report_totals(row),
     )
 
 
 def _to_monthly_report(
-    month: str, row: "DailySummaryRow", counts: dict, payment_method: Optional[str], cross: CrossPeriodRefunds
+    month: str,
+    row: "DailySummaryRow",
+    counts: dict,
+    payment_types: Optional[list[str]],
+    cross: CrossPeriodRefunds,
+    points: PointsRedemptionReport,
 ) -> MonthlyReportResponse:
     return MonthlyReportResponse(
         month=month,
-        paymentStats=_payment_stats(row, counts, payment_method),
+        paymentStats=_payment_stats(row, counts, payment_types),
         crossPeriodRefunds=cross,
+        pointsRedemption=points,
         **_report_totals(row),
     )
 
@@ -291,8 +352,7 @@ class CrossPeriodRow:
     payments: Optional[dict] = None
     payment_counts: Optional[dict] = None
 
-    def add(self, order: CheckoutOrder, payment_method: Optional[str]) -> None:
-        pay = (payment_method or "").strip()
+    def add(self, order: CheckoutOrder, pay_types: Optional[list[str]]) -> None:
         if self.payments is None:
             self.payments = {}
         if self.payment_counts is None:
@@ -301,7 +361,7 @@ class CrossPeriodRow:
         self.returned_qty += sum(abs(item.quantity) for item in order.items if item.quantity < 0)
         self.refund_amount += sum(abs(item.subtotal) for item in order.items if item.quantity < 0)
         for payment in order.payments:
-            if pay and pay != "all" and payment.type != pay:
+            if pay_types is not None and payment.type not in pay_types:
                 continue
             self.payments[payment.type] = self.payments.get(payment.type, 0) + int(payment.amount)
             self.payment_counts[payment.type] = self.payment_counts.get(payment.type, 0) + 1
@@ -679,13 +739,14 @@ class CheckoutService:
         min_amount: Optional[int],
         max_amount: Optional[int],
         status: Optional[str],
-        store_name: Optional[str] = None,
+        store_name: Optional[str | Sequence[str]] = None,
         business_date: Optional[date] = None,
         business_date_from: Optional[date] = None,
         business_date_to: Optional[date] = None,
         processed_from: Optional[date] = None,
         processed_to: Optional[date] = None,
         cross_period: bool = False,
+        cashier_id: Optional[str | Sequence[str]] = None,
     ):
         """Same WHERE as GET /checkout/orders, without sort or pagination.
 
@@ -696,20 +757,38 @@ class CheckoutService:
         if cross_period and (processed_from is None or processed_to is None):
             _raise(422, BusinessErrorCode.INVALID_PAYMENT, "跨期退款必須指定辦理日期或月份")
         stmt = select(CheckoutOrder)
-        store = (store_name or "").strip()
-        if store:
-            if self.db.get(StoreBranch, store) is None:
-                raise BusinessException(
-                    status_code=404,
-                    code=BusinessErrorCode.STORE_NOT_FOUND,
-                    message="找不到門市",
-                )
-            if cross_period:
-                # 跨期退款是辦理門市當天收銀的錢，算辦理門市。
-                stmt = stmt.where(CheckoutOrder.branch_id == store)
+        stores = scope_values(store_name)
+        if stores is not None:
+            if not stores:
+                stmt = stmt.where(sql_false())
             else:
-                # 歸屬門市：有綁原單的退貨算原單門市，其他算結帳門市。
-                stmt = stmt.where(_attributed_store() == store)
+                found = set(self.db.scalars(select(StoreBranch.name).where(StoreBranch.name.in_(stores))).all())
+                if any(name not in found for name in stores):
+                    raise BusinessException(
+                        status_code=404,
+                        code=BusinessErrorCode.STORE_NOT_FOUND,
+                        message="找不到門市",
+                    )
+                if cross_period:
+                    # 跨期退款是辦理門市當天收銀的錢，算辦理門市。
+                    stmt = stmt.where(CheckoutOrder.branch_id.in_(stores))
+                else:
+                    # 歸屬門市：有綁原單的退貨算原單門市，其他算結帳門市。
+                    stmt = stmt.where(_attributed_store().in_(stores))
+        cashiers = scope_values(cashier_id)
+        if cashiers is not None:
+            # 結帳快照的 cashier_id 是 oauth_account.id，不是 email。找不到帳號時跟未知門市一樣拒絕。
+            if not cashiers:
+                stmt = stmt.where(sql_false())
+            else:
+                found_ids = set(self.db.scalars(select(OAuthAccount.id).where(OAuthAccount.id.in_(cashiers))).all())
+                if any(name not in found_ids for name in cashiers):
+                    raise BusinessException(
+                        status_code=404,
+                        code=BusinessErrorCode.CASHIER_NOT_FOUND,
+                        message="找不到收銀員",
+                    )
+                stmt = stmt.where(CheckoutOrder.cashier_id.in_(cashiers))
         if customer_id:
             stmt = stmt.where(CheckoutOrder.customer_id == customer_id)
         order_text = (order_number or "").strip()
@@ -806,14 +885,15 @@ class CheckoutService:
         status: Optional[str],
         page: int,
         page_size: int,
-        store_name: Optional[str] = None,
+        store_name: Optional[str | Sequence[str]] = None,
         business_date: Optional[date] = None,
         business_date_from: Optional[date] = None,
         business_date_to: Optional[date] = None,
-        payment_method: Optional[str] = None,
         processed_from: Optional[date] = None,
         processed_to: Optional[date] = None,
         cross_period: bool = False,
+        payment_method: Optional[str | Sequence[str]] = None,
+        cashier_id: Optional[str | Sequence[str]] = None,
     ) -> CheckoutOrderSearchResponse:
         stmt = self._filtered_orders(
             customer_id=customer_id,
@@ -833,6 +913,7 @@ class CheckoutService:
             processed_from=processed_from,
             processed_to=processed_to,
             cross_period=cross_period,
+            cashier_id=cashier_id,
         )
         stmt = _with_payment_method(stmt, payment_method)
         total = self.db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
@@ -849,31 +930,40 @@ class CheckoutService:
             total=total,
         )
 
-    def daily_summary_rows(self, *, payment_method: Optional[str] = None, **filters) -> List["DailySummaryRow"]:
-        """One row per Asia/Taipei business date, using the same order filters as the list.
+    def _payment_split(self, payment_method: Optional[str | Sequence[str]], **filters):
+        """base 是門市／收銀員範圍。revenue 在有選付款方式時只留含其中任一種的訂單。
 
-        `payment_method` matches the reports page: revenue, order count, sold quantity,
-        discounts and payment-method totals use only orders that include that tender.
-        Returns and cash stay on every order that matches the other filters.
+        沒有選任何付款方式（[]）時，退貨與現金也一併清空。
         """
+        pay_types = payment_scope(payment_method)
         base = self._filtered_orders(**filters).subquery()
-        pay = (payment_method or "").strip()
-        if pay and pay != "all":
+        if pay_types == []:
+            empty = select(*base.c).where(sql_false()).subquery()
+            return empty, empty, pay_types
+        if pay_types:
             revenue = (
                 select(*base.c)
                 .where(
                     exists(
                         select(CheckoutPayment.id).where(
                             CheckoutPayment.order_id == base.c.id,
-                            CheckoutPayment.type == pay,
+                            CheckoutPayment.type.in_(pay_types),
                         )
                     )
                 )
                 .subquery()
             )
-        else:
-            revenue = base
-            pay = ""
+            return base, revenue, pay_types
+        return base, base, None
+
+    def daily_summary_rows(self, *, payment_method: Optional[str | Sequence[str]] = None, **filters) -> List["DailySummaryRow"]:
+        """One row per Asia/Taipei business date, using the same order filters as the list.
+
+        `payment_method` matches the reports page: revenue, order count, sold quantity,
+        discounts and payment-method totals use only orders that include any selected tender.
+        Returns and cash stay on every order that matches the other filters, unless no tender is selected.
+        """
+        base, revenue, pay_types = self._payment_split(payment_method, **filters)
 
         def _as_date(value) -> date:
             if isinstance(value, datetime):
@@ -1010,8 +1100,8 @@ class CheckoutService:
             .select_from(revenue)
             .join(CheckoutPayment, CheckoutPayment.order_id == revenue.c.id)
         )
-        if pay:
-            pay_stmt = pay_stmt.where(CheckoutPayment.type == pay)
+        if pay_types:
+            pay_stmt = pay_stmt.where(CheckoutPayment.type.in_(pay_types))
         payment_rows = self.db.execute(pay_stmt.group_by(revenue.c.business_date, CheckoutPayment.type)).all()
         payments_by_day: dict[date, dict[str, int]] = {}
         for day_value, payment_type, amount in payment_rows:
@@ -1036,7 +1126,7 @@ class CheckoutService:
         else:
             days = span
 
-        store_label = (filters.get("store_name") or "").strip() or "全部門市"
+        store_label = store_label_text(filters.get("store_name"))
         rows: List[DailySummaryRow] = []
         for day in days:
             order_count, revenue_amount, discount, shipping = totals.get(day, (0, 0, 0, 0))
@@ -1072,17 +1162,19 @@ class CheckoutService:
             )
         return rows
 
-    def daily_report(self, *, payment_method: Optional[str] = None, **filters) -> DailyReportResponse:
+    def daily_report(self, *, payment_method: Optional[str | Sequence[str]] = None, **filters) -> DailyReportResponse:
         """SQL 加總的當日報表。必須指定 business_date；明細請用 search 分頁。"""
         if filters.get("business_date") is None:
             _raise(422, BusinessErrorCode.INVALID_PAYMENT, "日報表必須指定營業日 businessDate")
-        row = self.daily_summary_rows(payment_method=payment_method, **filters)[0]
-        counts = self._payment_line_counts(payment_method=payment_method, **filters)
+        pay_types = payment_scope(payment_method)
+        row = self.daily_summary_rows(payment_method=pay_types, **filters)[0]
+        counts = self._payment_line_counts(payment_method=pay_types, **filters)
         day = filters["business_date"]
-        cross = self.cross_period_refunds(day, day, payment_method=payment_method, **filters)
-        return _to_daily_report(row, counts, payment_method, cross.to_schema())
+        cross = self.cross_period_refunds(day, day, payment_method=pay_types, **filters)
+        points = self._points_redemption(payment_method=pay_types, **filters)
+        return _to_daily_report(row, counts, pay_types, cross.to_schema(), points)
 
-    def monthly_report(self, *, month: str, payment_method: Optional[str] = None, **filters) -> MonthlyReportResponse:
+    def monthly_report(self, *, month: str, payment_method: Optional[str | Sequence[str]] = None, **filters) -> MonthlyReportResponse:
         """SQL 加總的當月報表，語意與 daily_report 相同，範圍是該月所有台北營業日。"""
         from src.core.timeutil import parse_year_month
 
@@ -1093,14 +1185,18 @@ class CheckoutService:
             "business_date_from": first,
             "business_date_to": last,
         }
-        rows = self.daily_summary_rows(payment_method=payment_method, **filters)
-        store_label = (filters.get("store_name") or "").strip() or "全部門市"
+        pay_types = payment_scope(payment_method)
+        rows = self.daily_summary_rows(payment_method=pay_types, **filters)
+        store_label = store_label_text(filters.get("store_name"))
         row = _sum_summary_rows(rows, store_label=store_label, day=first)
-        counts = self._payment_line_counts(payment_method=payment_method, **filters)
-        cross = self.cross_period_refunds(first, last, payment_method=payment_method, **filters)
-        return _to_monthly_report(f"{first.year:04d}-{first.month:02d}", row, counts, payment_method, cross.to_schema())
+        counts = self._payment_line_counts(payment_method=pay_types, **filters)
+        cross = self.cross_period_refunds(first, last, payment_method=pay_types, **filters)
+        points = self._points_redemption(payment_method=pay_types, **filters)
+        return _to_monthly_report(
+            f"{first.year:04d}-{first.month:02d}", row, counts, pay_types, cross.to_schema(), points
+        )
 
-    def _cross_period_orders(self, start: date, end: date, *, payment_method: Optional[str], **filters):
+    def _cross_period_orders(self, start: date, end: date, *, payment_method: Optional[str | Sequence[str]], **filters):
         """辦理日在 [start, end]、歸屬營業日在區間外的退貨單（含品項與付款）。"""
         scoped = {
             **filters,
@@ -1117,16 +1213,17 @@ class CheckoutService:
         ).unique().all()
 
     def cross_period_refunds(
-        self, start: date, end: date, *, payment_method: Optional[str] = None, **filters
+        self, start: date, end: date, *, payment_method: Optional[str | Sequence[str]] = None, **filters
     ) -> CrossPeriodRow:
         """報表的跨日（start == end）／跨月退款。付款篩選與明細列表相同：只看含該付款方式的單。"""
         result = CrossPeriodRow()
-        for order in self._cross_period_orders(start, end, payment_method=payment_method, **filters):
-            result.add(order, payment_method)
+        pay_types = payment_scope(payment_method)
+        for order in self._cross_period_orders(start, end, payment_method=pay_types, **filters):
+            result.add(order, pay_types)
         return result
 
     def cross_day_refunds_by_day(
-        self, days: Sequence[date], *, payment_method: Optional[str] = None, **filters
+        self, days: Sequence[date], *, payment_method: Optional[str | Sequence[str]] = None, **filters
     ) -> dict[date, CrossPeriodRow]:
         """多個營業日各自的跨日退款（CSV 匯出用）。只回有跨日退款的日期。"""
         rows: dict[date, CrossPeriodRow] = {}
@@ -1136,32 +1233,90 @@ class CheckoutService:
                 rows[day] = row
         return rows
 
-    def _payment_line_counts(self, *, payment_method: Optional[str] = None, **filters) -> dict[str, int]:
-        """付款列數（不是訂單數），篩選規則與 daily_summary_rows 的付款加總相同。"""
-        base = self._filtered_orders(**filters).subquery()
-        pay = (payment_method or "").strip()
-        if pay and pay != "all":
-            src = (
-                select(*base.c)
-                .where(
-                    exists(
-                        select(CheckoutPayment.id).where(
-                            CheckoutPayment.order_id == base.c.id,
-                            CheckoutPayment.type == pay,
-                        )
-                    )
-                )
-                .subquery()
+    def _points_redemption(self, *, payment_method: Optional[str | Sequence[str]] = None, **filters) -> PointsRedemptionReport:
+        """該期間用點數折抵的品項。兌換與退貨分開列，不互相抵銷。
+
+        一列算點數兌換，當且僅當 checkout_order_item.points_discount_applied 為真。
+        折扣 = min(原價, 360) × 數量，與 totalPointsDiscountAmount 相同，不含扣完點數後的手動改價。
+        數量 > 0 是兌換，數量 < 0 是退貨。同一商品兩邊都有時列成兩筆，兌換在前。
+        退貨單（整張只有負數量列）跟主報表同一個規則：算原單的營業日與門市（見 _attributed_store、_attributed_business_date），
+        不是辦理當天。換貨單算它自己的營業日。數量與折扣維持正負號。
+        付款方式篩選跟點數總額一樣。某一邊件數與折扣都是 0 時，那一筆不列出。
+        """
+        _base, revenue, _pay_types = self._payment_split(payment_method, **filters)
+        is_return = case((CheckoutOrderItem.quantity < 0, 1), else_=0)
+        rows = self.db.execute(
+            select(
+                CheckoutOrderItem.product_id,
+                CheckoutOrderItem.sku,
+                CheckoutOrderItem.name,
+                is_return,
+                func.coalesce(func.sum(CheckoutOrderItem.quantity), 0),
+                func.coalesce(func.sum(_points_discount_sql()), 0),
             )
-        else:
-            src = base
+            .select_from(revenue)
+            .join(CheckoutOrderItem, CheckoutOrderItem.order_id == revenue.c.id)
+            .where(CheckoutOrderItem.points_discount_applied.is_(True))
+            .group_by(
+                CheckoutOrderItem.product_id,
+                CheckoutOrderItem.sku,
+                CheckoutOrderItem.name,
+                is_return,
+            )
+            .order_by(
+                CheckoutOrderItem.sku,
+                CheckoutOrderItem.name,
+                CheckoutOrderItem.product_id,
+                is_return,
+            )
+        ).all()
+        items: List[PointsRedemptionItem] = []
+        redeemed_quantity = 0
+        redeemed_discount = 0
+        returned_quantity = 0
+        returned_discount = 0
+        for product_id, sku, name, returned, quantity, discount in rows:
+            qty = int(quantity or 0)
+            amount = int(discount or 0)
+            if qty == 0 and amount == 0:
+                continue
+            is_return_row = bool(returned)
+            items.append(
+                PointsRedemptionItem(
+                    productId=product_id,
+                    sku=sku,
+                    name=name,
+                    isReturn=is_return_row,
+                    quantity=qty,
+                    discountAmount=amount,
+                )
+            )
+            if is_return_row:
+                returned_quantity += qty
+                returned_discount += amount
+            else:
+                redeemed_quantity += qty
+                redeemed_discount += amount
+        return PointsRedemptionReport(
+            items=items,
+            redeemedQuantity=redeemed_quantity,
+            redeemedDiscountAmount=redeemed_discount,
+            returnedQuantity=returned_quantity,
+            returnedDiscountAmount=returned_discount,
+            totalQuantity=redeemed_quantity + returned_quantity,
+            totalDiscountAmount=redeemed_discount + returned_discount,
+        )
+
+    def _payment_line_counts(self, *, payment_method: Optional[str | Sequence[str]] = None, **filters) -> dict[str, int]:
+        """付款列數（不是訂單數），篩選規則與 daily_summary_rows 的付款加總相同。"""
+        _base, revenue, pay_types = self._payment_split(payment_method, **filters)
         stmt = (
             select(CheckoutPayment.type, func.count(CheckoutPayment.id))
-            .select_from(src)
-            .join(CheckoutPayment, CheckoutPayment.order_id == src.c.id)
+            .select_from(revenue)
+            .join(CheckoutPayment, CheckoutPayment.order_id == revenue.c.id)
         )
-        if pay and pay != "all":
-            stmt = stmt.where(CheckoutPayment.type == pay)
+        if pay_types:
+            stmt = stmt.where(CheckoutPayment.type.in_(pay_types))
         rows = self.db.execute(stmt.group_by(CheckoutPayment.type)).all()
         return {str(payment_type): int(count or 0) for payment_type, count in rows}
 

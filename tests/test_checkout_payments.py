@@ -13,6 +13,10 @@ MIGRATION_PATH = (
     Path(__file__).resolve().parents[1]
     / "alembic/versions/2026_11_17_1040-8be3027059d9_migrate_legacy_payment_types.py"
 )
+RENAME_MIGRATION_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "alembic/versions/2026_12_12_0240-f6c1a8d24e90_rename_bank_transfer_labels.py"
+)
 
 
 def _load_legacy_payment_migration():
@@ -23,10 +27,10 @@ def _load_legacy_payment_migration():
     return module
 
 PAYMENT_METHODS = [
-    ("cash", "現金"),
-    ("bank_transfer_ctbc", "轉帳(中信)"),
-    ("bank_transfer_ubot", "轉帳(聯邦)"),
-    ("credit_card_physical", "信用卡(實體)"),
+    ("cash", "現金支付"),
+    ("bank_transfer_ctbc", "中信轉帳"),
+    ("bank_transfer_ubot", "聯邦轉帳"),
+    ("credit_card_physical", "信用卡付款"),
     ("credit_card_online", "信用卡(網路)"),
     ("line_pay", "LINE Pay"),
     ("cod", "貨到付款"),
@@ -173,6 +177,93 @@ def test_migration_converts_legacy_payment_types(client, google_jwks):
         assert payment["name"] == payment_name
 
 
+def test_migration_renames_default_bank_transfer_labels(client, google_jwks):
+    headers, _product_id = _ready(client, google_jwks, "SKU-PAY-RENAME")
+    now = datetime.now(timezone.utc)
+    rows = (
+        ("ord-rename-1", "pay-rename-1", "bank_transfer_ctbc", "轉帳(中信)"),
+        ("ord-rename-2", "pay-rename-2", "bank_transfer_ctbc", "轉帳(中信)退款"),
+        ("ord-rename-3", "pay-rename-3", "bank_transfer_ubot", "轉帳(聯邦)"),
+        ("ord-rename-4", "pay-rename-4", "bank_transfer_ubot", "轉帳(聯邦)退款"),
+        ("ord-rename-5", "pay-rename-5", "bank_transfer_ctbc", "自訂轉帳名"),
+        ("ord-rename-6", "pay-rename-6", "cash", "現金"),
+        ("ord-rename-7", "pay-rename-7", "cash", "現金退款"),
+        ("ord-rename-8", "pay-rename-8", "credit_card_physical", "信用卡"),
+        ("ord-rename-9", "pay-rename-9", "credit_card_physical", "信用卡退款"),
+        ("ord-rename-10", "pay-rename-10", "credit_card_physical", "信用卡(實體)"),
+    )
+    db = SessionFactory()
+    try:
+        for index, (order_id, payment_id, payment_type, payment_name) in enumerate(rows, start=1):
+            db.add(
+                CheckoutOrder(
+                    id=order_id,
+                    order_number=f"SO-20260102-000000-{index:04d}",
+                    branch_id="奇可門市",
+                    branch_name="奇可門市",
+                    cashier_id="acct-rename",
+                    cashier_name="收銀員",
+                    status="completed",
+                    items_subtotal=100,
+                    discount_amount=0,
+                    shipping_fee=0,
+                    total_amount=100,
+                    business_date=date(2026, 1, 2),
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            db.add(
+                CheckoutPayment(
+                    id=payment_id,
+                    order_id=order_id,
+                    line_no=1,
+                    type=payment_type,
+                    name=payment_name,
+                    amount=100 if "退款" not in payment_name else -100,
+                )
+            )
+        db.commit()
+    finally:
+        db.close()
+
+    spec = spec_from_file_location("rename_bank_transfer_labels", RENAME_MIGRATION_PATH)
+    migration = module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(migration)
+    with engine.begin() as connection:
+        migration.apply_statements(connection.execute, migration.UPGRADE_STATEMENTS)
+
+    expected = {
+        "pay-rename-1": "中信轉帳",
+        "pay-rename-2": "中信轉帳退款",
+        "pay-rename-3": "聯邦轉帳",
+        "pay-rename-4": "聯邦轉帳退款",
+        "pay-rename-5": "自訂轉帳名",
+        "pay-rename-6": "現金支付",
+        "pay-rename-7": "現金支付退款",
+        "pay-rename-8": "信用卡付款",
+        "pay-rename-9": "信用卡付款退款",
+        "pay-rename-10": "信用卡(實體)",
+    }
+    db = SessionFactory()
+    try:
+        payments = {payment.id: payment for payment in db.scalars(select(CheckoutPayment)).all()}
+        for payment_id, payment_name in expected.items():
+            assert payments[payment_id].name == payment_name
+    finally:
+        db.close()
+
+    listed = client.get("/api/v1/checkout/orders", params={"pageSize": 20}, headers=headers)
+    assert listed.status_code == 200, listed.text
+    by_payment = {
+        order["payments"][0]["type"] + order["payments"][0]["name"]: order["payments"][0]["name"]
+        for order in listed.json()["items"]
+    }
+    assert by_payment["bank_transfer_ctbc中信轉帳"] == "中信轉帳"
+    assert by_payment["bank_transfer_ctbc自訂轉帳名"] == "自訂轉帳名"
+
+
 def test_refund_accepts_a_frontend_payment_type(client, google_jwks):
     headers, product_id = _ready(client, google_jwks, "SKU-PAY-REFUND")
     sale = client.post(
@@ -192,7 +283,7 @@ def test_refund_accepts_a_frontend_payment_type(client, google_jwks):
                 "originalOrderItemId": order["items"][0]["id"],
             }],
             "shippingFee": 0,
-            "payments": [{"type": "bank_transfer_ctbc", "name": "轉帳(中信)退款", "amount": -100}],
+            "payments": [{"type": "bank_transfer_ctbc", "name": "中信轉帳退款", "amount": -100}],
         },
         headers=headers,
     )
