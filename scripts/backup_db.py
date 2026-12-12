@@ -8,7 +8,8 @@ postgres.abcd1234fake@db.example.com:5432/postgres），不會顯示密碼。
 正式與測試站若共用同一個 pooler 主機，會靠帳號（Supabase 為
 postgres.<project-ref>）區分。
 
-PostgreSQL 使用 pg_dump 自訂格式（-Fc --no-owner --no-privileges）。
+PostgreSQL 使用 pg_dump 自訂格式（-Fc --no-owner --no-privileges），
+只備份 public schema（--schema=public），不含 auth、storage 等其他 schema。
 預設寫到 backups/freds-pos-<資料庫或帳號>-YYYYMMDD-HHMM.dump
 （時間為台北時間），可用 --output 指定路徑。SQLite 則複製資料庫檔，
 副檔名為 .db。
@@ -180,6 +181,7 @@ def pg_dump_command_and_env(
         "-Fc",
         "--no-owner",
         "--no-privileges",
+        "--schema=public",
         "--no-password",
         "-f",
         str(output),
