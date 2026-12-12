@@ -77,6 +77,7 @@ def test_pg_dump_command_keeps_password_only_in_env():
     assert "-Fc" in cmd
     assert "--no-owner" in cmd
     assert "--no-privileges" in cmd
+    assert "--schema=public" in cmd
     assert "--no-password" in cmd
     assert "-f" in cmd and str(output) in cmd
     assert env["PGPASSWORD"] == SECRET
@@ -271,6 +272,8 @@ def test_real_pg_dump_against_local_throwaway_db(tmp_path):
             with engine.begin() as conn:
                 conn.execute(text("CREATE TABLE qa_backup_marker (id int primary key, note text)"))
                 conn.execute(text("INSERT INTO qa_backup_marker (id, note) VALUES (1, 'qa-only')"))
+                conn.execute(text("CREATE SCHEMA qa_auth"))
+                conn.execute(text("CREATE TABLE qa_auth.qa_backup_other_schema (id int primary key)"))
             engine.dispose()
             output = tmp_path / "local.dump"
             code, out, err = _run("--yes", "--output", str(output), url=dump_url)
@@ -285,6 +288,13 @@ def test_real_pg_dump_against_local_throwaway_db(tmp_path):
             )
             assert listed.returncode == 0, listed.stderr
             assert "qa_backup_marker" in listed.stdout
+            assert "qa_backup_other_schema" not in listed.stdout
+            schemas = [
+                line.split()[-2]
+                for line in listed.stdout.splitlines()
+                if " SCHEMA - " in line
+            ]
+            assert set(schemas) <= {"public"}, schemas
         finally:
             with admin.connect() as conn:
                 conn.execute(
