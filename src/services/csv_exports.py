@@ -105,7 +105,7 @@ DAILY_COLUMNS = [
     "營業額",
     "訂單數",
     "銷售件數",
-    "折讓",
+    "價格調整",
     "點數折抵",
     "運費總計",
     "毛銷售額(改價前)",
@@ -538,7 +538,8 @@ def _daily_row(row: DailySummaryRow) -> list:
         row.revenue,
         row.orders,
         row.sold_qty,
-        row.discount,
+        # 與結帳、收據的「價格調整」相同：減價為負、加價為正（報表資料 row.discount 減價為正）。
+        -row.discount or 0,
         row.points,
         row.shipping,
         row.gross,
