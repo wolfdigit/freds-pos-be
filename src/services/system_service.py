@@ -12,6 +12,7 @@ from src.schemas.common import BusinessErrorCode
 from src.services.bootstrap import new_account_id
 from src.models.location import InventoryLocation
 from src.schemas.system import (
+    CashierChoiceDto,
     CreateOAuthAccountRequest,
     CreateStoreRequest,
     OAuthAccountDto,
@@ -130,6 +131,13 @@ class SystemService:
     def accounts(self) -> List[OAuthAccountDto]:
         rows = self.db.scalars(select(OAuthAccount).order_by(OAuthAccount.email)).all()
         return [_account_dto(row) for row in rows]
+
+    def cashier_choices(self) -> List[CashierChoiceDto]:
+        rows = self.db.scalars(select(OAuthAccount).order_by(OAuthAccount.email)).all()
+        return [
+            CashierChoiceDto(id=row.id, email=row.email, name=(row.name or "").strip() or None)
+            for row in rows
+        ]
 
     def create_account(self, data: CreateOAuthAccountRequest, *, actor_role: str) -> OAuthAccountDto:
         self._require_actor_admin(actor_role)

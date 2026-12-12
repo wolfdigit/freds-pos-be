@@ -210,8 +210,8 @@ def test_order_export_filters_detail_and_injection(client, google_jwks):
     assert sale_row[columns["會員姓名"]] == "'=cmd"
     assert sale_row[columns["會員電話"]] == "'+886900111222"
     assert sale_row[columns["會員等級"]] == "普通"
-    assert sale_row[columns["付款方式"]] == "現金 300"
-    assert sale_row[columns["現金"]] == "300"
+    assert sale_row[columns["付款方式"]] == "現金支付 300"
+    assert sale_row[columns["現金支付"]] == "300"
     assert sale_row[columns["實收總額"]] == "300"
     assert sale_row[columns["訂單狀態"]] == "部分已退款"
     assert sale_row[columns["訂單備註"]] == "'=SUM(A1)"
@@ -442,7 +442,7 @@ def test_daily_report_matches_report_fields_and_payment_filter(client, google_jw
     assert row[columns["營業額"]] == "100"
     assert row[columns["訂單數"]] == "1"
     assert row[columns["銷售件數"]] == "1"
-    assert row[columns["現金"]] == "100"
+    assert row[columns["現金支付"]] == "100"
     assert row[columns["LINE Pay"]] == "0"
     assert line_order["orderNumber"] not in day.content.decode("utf-8")
     by_business_day = _rows(
@@ -484,7 +484,7 @@ def test_daily_report_matches_report_fields_and_payment_filter(client, google_jw
     assert filtered[1][current["營業額"]] == "100"
     assert filtered[1][current["訂單數"]] == "1"
     assert filtered[1][current["LINE Pay"]] == "100"
-    assert filtered[1][current["現金"]] == "0"
+    assert filtered[1][current["現金支付"]] == "0"
     assert filtered[1][current["現金流入"]] == "0"
     assert filtered[1][current["現金流出"]] == "100"
     assert filtered[1][current["現金淨額"]] == "-100"

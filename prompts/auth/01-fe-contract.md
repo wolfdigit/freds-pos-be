@@ -59,6 +59,9 @@
 `GET /api/v1/auth/stores`  
 需要 Bearer。還沒選門市也可以。回應 `[{ "name", "isDefault" }]`。這是唯一在選門市前要拿的門市清單。不要改打其他業務 API。
 
+`GET /api/v1/auth/cashiers`  
+需要 Bearer，且要已選門市（管理員尚未選門市也可以）。回應 `[{ "id", "email", "name" }]`，依 email 排序。`name` 是白名單顯示名稱，空白或 null 表示沒有設定。日報與月報的收銀員按鈕用它：有名稱就顯示名稱，否則顯示 email；查詢仍送 `id` 當 `cashierId`。不要改打管理員專用的 `/api/v1/system/oauth/accounts`。
+
 `POST /api/v1/auth/store`
 
 ```json
@@ -108,6 +111,7 @@
 | 端點 | 方法 | staff | admin | 狀態 |
 | --- | --- | --- | --- | --- |
 | `/api/v1/auth/stores` | GET | 可，含尚未選門市 | 可 | 200 門市清單 |
+| `/api/v1/auth/cashiers` | GET | 必須已選門市 | 可，含尚未選門市 | 200 `[{ "id", "email", "name" }]`，給報表收銀員按鈕 |
 | `/api/v1/auth/store` | POST | 可選、可換 | 可選、可換 | 200；不存在 400 `AUTH_STORE_INVALID` |
 | `/api/v1/system/stores` | GET | 不可 | 可，含尚未選門市 | staff 403 `AUTH_FORBIDDEN` |
 | `/api/v1/system/stores` | POST | 不可 | 可。沒有任何門市時，尚未選門市的管理員仍可建第一間 | 201；staff 403 `AUTH_FORBIDDEN` |

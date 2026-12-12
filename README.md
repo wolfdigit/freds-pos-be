@@ -171,6 +171,22 @@ uvicorn src.main:app --reload --host 0.0.0.0 --port 8000
 
 Google 用戶端只用 OpenID 的 email（ID token），不要加 Gmail 範圍。
 
+## 分支與部署
+
+- `main`：正式站，對應 Vercel Production，使用正式環境的 Supabase 資料庫。
+- `develop`：測試站（staging），對應 `develop` 分支的 Vercel Preview，使用獨立的測試用 Supabase 資料庫。
+
+| 分支 | 環境 | 前端 | 後端 |
+| --- | --- | --- | --- |
+| `main` | 正式站 | https://freds-pos.vercel.app | https://freds-pos-be.vercel.app |
+| `develop` | 測試站 | https://freds-pos-dev.vercel.app | https://freds-pos-be-dev.vercel.app |
+
+正式站與測試站可能共用同一個 Supabase pooler 主機，靠 Postgres 帳號 `postgres.<project-ref>` 區分。備份、清空、匯入等腳本會顯示確認用的「帳號@host:port/資料庫名稱」（例如 `postgres.abcd1234fake@db.example.com:5432/postgres`），不會顯示密碼。細節見下方「備份資料」「清空資料」「匯入舊系統資料」。
+
+GitHub 預設分支是 `develop`。一般功能請開 PR 到 `develop`，在測試站驗證後再上線。上線時開一支 `develop` → `main` 的 PR。緊急修正從 `main` 開 `hotfix/*` 分支，PR 合進 `main` 後，務必再把 `main` 合回 `develop`，以免下次上線蓋掉修正。
+
+有 schema 變更時，先對測試站資料庫執行 `alembic upgrade head`，確認無誤後再對正式站執行。指令細節見下方「資料庫遷移」。
+
 ## 資料庫遷移 (Alembic)
 
 資料庫 schema 變更請透過 Alembic migration，不要直接改資料庫。連線字串由 `.env` 的 `SQLALCHEMY_DATABASE_URI` 注入（見 `alembic/env.py`），預設為本地 SQLite `sqlite:///./freds_pos.db`。請在專案根目錄、已啟用虛擬環境後執行下列指令。
@@ -218,7 +234,7 @@ alembic downgrade -1
 
 把目前的資料庫做成一份備份，不會改任何資料。連線字串優先順序與 `clear_db.py` 相同（`--url` ＞ `--env-file` ＞ 環境變數 ＞ `.env`）。畫面會顯示確認用的「帳號@host:port/資料庫名稱」（例如 `postgres.abcd1234fake@db.example.com:5432/postgres`），不會顯示密碼。正式與測試站若共用同一個 pooler 主機，會靠帳號（Supabase 為 `postgres.<project-ref>`）區分。
 
-PostgreSQL 使用 `pg_dump` 自訂格式（`-Fc --no-owner --no-privileges`），預設寫到 `backups/freds-pos-<資料庫或帳號>-YYYYMMDD-HHMM.dump`（台北時間）。可用 `--output` 指定路徑。`backups/` 已列入 `.gitignore`。SQLite 則複製資料庫檔（副檔名 `.db`）。
+PostgreSQL 使用 `pg_dump` 自訂格式（`-Fc --no-owner --no-privileges --schema=public`），只備份 `public` schema，不含 `auth`、`storage` 等其他 schema。預設寫到 `backups/freds-pos-<資料庫或帳號>-YYYYMMDD-HHMM.dump`（台北時間）。可用 `--output` 指定路徑。`backups/` 已列入 `.gitignore`。SQLite 則複製資料庫檔（副檔名 `.db`）。
 
 Supabase 的 transaction pooler（埠 `6543`）無法可靠執行 `pg_dump`，腳本會直接結束，請改用 session pooler（埠 `5432`）或直連。`pg_dump` 主要版本比伺服器舊、或系統找不到 `pg_dump` 時也會結束並說明原因。
 
@@ -284,7 +300,7 @@ python scripts/clear_db.py --url postgresql://USER@127.0.0.1:5432/freds_pos --al
 - `Inventory_Snapshot` → 庫存（`product_inventory`）：把 `Current_Stock` 寫到 `--location`（預設系統地點「公司總倉」）。是「設定成」檔案數量，不是加上去，重跑不會重複加庫存。有變動的列會寫一筆類別「匯入」的庫存異動。舊系統的負數庫存預設設為 0（`--negative-stock zero|keep|skip`）。
 - `Defect_Log` → 瑕疵庫存：依貨號加總數量，「設定成」預設退貨點的庫存。預設退貨點是預設門市綁定的退貨地點，找不到時用系統地點「退貨品」（`--defect-location` 可指定）。
 - `Customer_Master` → 會員（`customer`）：以正規化後的手機為鍵。沒有手機的會員依工作表順序填入不重複的假號 `00000001`、`00000002`…（跳過資料庫已用的號碼）並在報告裡提醒，重跑時用姓名完全相同對回原本的假號；共用同一個 email 的會員全部拒絕並列在報告裡。舊系統等級、群組、運費設定寫進備註（`--no-customer-note` 可關掉）；會員等級與累計消費不會被改動。
-- `Transaction_Log` → 歷史結帳單（`checkout_order` / `checkout_order_item` / `checkout_payment`）：一個 `Order_Group_ID` 一張單，單號沿用舊系統編號，重跑時已存在的單不會重複。渠道「官網」記在官網門市（`--online-store`），門市與 Wholesale-Pre 記在預設門市；時間視為台北時間，營業日用台北日期。付款方式對應：現金→現金、LinePay→LINE Pay、刷卡→信用卡、官網刷卡結帳→官網刷卡、官網貨到付款／賣貨便→貨到付款、匯款(中信)→轉帳(中信)、匯款(聯邦)→轉帳(聯邦)。Unpaid、Cancelled 與數量空白的品項略過；待出貨的單照樣匯入成完成單，備註寫「待出貨」。「(點數折抵)」品項標記點數折抵；低於建議價記為手動改價；高於建議價記為手動改價（加價，折讓為負，原價維持建議價）。找不到的貨號建立隱藏的佔位商品（已刪除狀態），沒有貨號的品項記在 `LEGACY-NO-SKU`。收銀員 id 固定 `legacy-import`、名稱用舊系統建檔人。歷史訂單**不扣庫存、不寫庫存異動、不改會員累計消費**，但會出現在日報表與會員訂單紀錄裡。匯總報告會列出訂單數、品項數、金額合計，並與舊系統營收欄＋運費對帳。
+- `Transaction_Log` → 歷史結帳單（`checkout_order` / `checkout_order_item` / `checkout_payment`）：一個 `Order_Group_ID` 一張單，單號沿用舊系統編號，重跑時已存在的單不會重複。渠道「官網」記在官網門市（`--online-store`），門市與 Wholesale-Pre 記在預設門市；時間視為台北時間，營業日用台北日期。付款方式對應：現金→現金支付、LinePay→LINE Pay、刷卡→信用卡付款、官網刷卡結帳→官網刷卡、官網貨到付款／賣貨便→貨到付款、匯款(中信)→中信轉帳、匯款(聯邦)→聯邦轉帳。Unpaid、Cancelled 與數量空白的品項略過；待出貨的單照樣匯入成完成單，備註寫「待出貨」。「(點數折抵)」品項標記點數折抵；低於建議價記為手動改價；高於建議價記為手動改價（加價，折讓為負，原價維持建議價）。找不到的貨號建立隱藏的佔位商品（已刪除狀態），沒有貨號的品項記在 `LEGACY-NO-SKU`。收銀員 id 固定 `legacy-import`、名稱用舊系統建檔人。歷史訂單**不扣庫存、不寫庫存異動、不改會員累計消費**，但會出現在日報表與會員訂單紀錄裡。匯總報告會列出訂單數、品項數、金額合計，並與舊系統營收欄＋運費對帳。
 
 不匯入預購、進貨、`User_Master` 帳號、設定與點數；不會建立門市或庫存地點，也不會改門市商品清單。請先建好門市（預設門市與「官網」）與庫存地點再匯入。
 

@@ -215,6 +215,33 @@ class DailyReportPaymentStat(BaseModel):
     percentage: float
 
 
+class PointsRedemptionItem(BaseModel):
+    """同一商品的兌換或退貨，兩邊分開，不互相抵銷。退貨的數量與折扣為負。"""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    product_id: str = Field(..., alias="productId")
+    sku: str
+    name: str
+    is_return: bool = Field(..., alias="isReturn")
+    quantity: int
+    discount_amount: int = Field(..., alias="discountAmount")
+
+
+class PointsRedemptionReport(BaseModel):
+    """點數兌換明細。兌換與退貨分開加總；total* 仍是淨額，與 totalPointsDiscountAmount 相同。"""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    items: List[PointsRedemptionItem]
+    redeemed_quantity: int = Field(..., alias="redeemedQuantity")
+    redeemed_discount_amount: int = Field(..., alias="redeemedDiscountAmount")
+    returned_quantity: int = Field(..., alias="returnedQuantity")
+    returned_discount_amount: int = Field(..., alias="returnedDiscountAmount")
+    total_quantity: int = Field(..., alias="totalQuantity")
+    total_discount_amount: int = Field(..., alias="totalDiscountAmount")
+
+
 class DailyReportResponse(BaseModel):
     """GET /checkout/reports/daily：當日加總，不含訂單明細（明細走分頁的 GET /checkout/orders）。"""
 
@@ -234,3 +261,26 @@ class DailyReportResponse(BaseModel):
     total_discount_amount: int = Field(..., alias="totalDiscountAmount")
     total_points_discount_amount: int = Field(..., alias="totalPointsDiscountAmount")
     payment_stats: List[DailyReportPaymentStat] = Field(..., alias="paymentStats")
+    points_redemption: PointsRedemptionReport = Field(..., alias="pointsRedemption")
+
+
+class MonthlyReportResponse(BaseModel):
+    """GET /checkout/reports/monthly：當月加總，語意與日報表相同，不含訂單明細。"""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    month: str
+    store_label: str = Field(..., alias="storeLabel")
+    total_cash_amount: int = Field(..., alias="totalCashAmount")
+    cash_inflow: int = Field(..., alias="cashInflow")
+    cash_outflow: int = Field(..., alias="cashOutflow")
+    total_returned_quantity: int = Field(..., alias="totalReturnedQuantity")
+    total_return_orders_count: int = Field(..., alias="totalReturnOrdersCount")
+    total_refund_amount: int = Field(..., alias="totalRefundAmount")
+    total_orders_count: int = Field(..., alias="totalOrdersCount")
+    total_revenue: int = Field(..., alias="totalRevenue")
+    total_sold_quantity: int = Field(..., alias="totalSoldQuantity")
+    total_discount_amount: int = Field(..., alias="totalDiscountAmount")
+    total_points_discount_amount: int = Field(..., alias="totalPointsDiscountAmount")
+    payment_stats: List[DailyReportPaymentStat] = Field(..., alias="paymentStats")
+    points_redemption: PointsRedemptionReport = Field(..., alias="pointsRedemption")
