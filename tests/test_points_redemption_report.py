@@ -1,9 +1,12 @@
 """日報與月報的 pointsRedemption：兌換與退貨分開列，不互相抵銷。"""
 
-from datetime import date
+from datetime import date, datetime, timezone
+
+from src.db.session import SessionFactory
+from src.models.checkout import CheckoutOrder
 
 from tests.test_auth import _add_store, _select
-from tests.test_daily_report import DAY, OTHER_DAY, _checkout, _place_on_day, _product, _ready
+from tests.test_daily_report import DAY, OTHER_DAY, TAIPEI, _checkout, _place_on_day, _product, _ready
 
 MONTH = "2026-06"
 NEXT_DAY = date(2026, 6, 14)
@@ -71,6 +74,16 @@ def _assert_matches_points_total(body: dict) -> None:
     assert redemption["totalDiscountAmount"] == body["totalPointsDiscountAmount"]
     assert redemption["returnedQuantity"] <= 0
     assert redemption["returnedDiscountAmount"] <= 0
+
+
+def _process_on(order_id: str, day: date, hour: int = 10) -> None:
+    """只改辦理時間（createdAt），不動歸屬營業日，模擬隔天或隔月才辦退貨。"""
+    created = datetime(day.year, day.month, day.day, hour, 0, tzinfo=TAIPEI).astimezone(timezone.utc)
+    with SessionFactory() as db:
+        order = db.get(CheckoutOrder, order_id)
+        order.created_at = created
+        order.updated_at = created
+        db.commit()
 
 
 def _return_one(client, headers, sale: dict, amount: int) -> dict:
@@ -179,7 +192,7 @@ def test_daily_lists_redeemed_items_and_ignores_other_discounts(client, google_j
     ]
 
 
-def test_returns_hit_the_return_day_and_store_and_drop_full_offsets(client, google_jwks):
+def test_returns_follow_the_original_day_and_store_and_keep_full_offsets(client, google_jwks):
     headers, token = _ready(client, google_jwks)
     priced = _product(client, headers, "SKU-RET-A", 500)
     wiped = _product(client, headers, "SKU-RET-B", 500)
@@ -189,19 +202,10 @@ def test_returns_hit_the_return_day_and_store_and_drop_full_offsets(client, goog
         "items": [{"productId": priced, "quantity": 2, "unitPrice": 140, "pointsDiscountApplied": True}],
         "payments": _cash(280),
     })
-    same_day_return = _return_one(client, headers, sale, -140)
-
     gone = _checkout(client, headers, {
         "items": [{"productId": wiped, "quantity": 1, "unitPrice": 140, "pointsDiscountApplied": True}],
         "payments": _cash(140),
     })
-    gone_return = _return_one(client, headers, gone, -140)
-
-    _add_store(OTHER_STORE)
-    _select(client, token, OTHER_STORE)
-    next_day_return = _return_one(client, headers, sale, -140)
-    _select(client, token, STORE)
-
     kept = _checkout(client, headers, {
         "items": [{"productId": later, "quantity": 1, "unitPrice": 0, "pointsDiscountApplied": True}],
         "payments": _cash(0),
@@ -210,39 +214,43 @@ def test_returns_hit_the_return_day_and_store_and_drop_full_offsets(client, goog
         "items": [{"productId": later, "quantity": 1, "unitPrice": 0, "pointsDiscountApplied": True}],
         "payments": _cash(0),
     })
-
+    # 退貨歸屬原單營業日，所以先把原單放到它的營業日，再辦退貨。
     _place_on_day(sale["id"], DAY)
-    _place_on_day(same_day_return["id"], DAY)
     _place_on_day(gone["id"], DAY)
-    _place_on_day(gone_return["id"], DAY)
-    _place_on_day(next_day_return["id"], NEXT_DAY)
     _place_on_day(kept["id"], NEXT_DAY)
     _place_on_day(may["id"], date(2026, 5, 31))
 
+    same_day_return = _return_one(client, headers, sale, -140)
+    gone_return = _return_one(client, headers, gone, -140)
+    _add_store(OTHER_STORE)
+    _select(client, token, OTHER_STORE)
+    next_day_return = _return_one(client, headers, sale, -140)
+    _select(client, token, STORE)
+    _place_on_day(same_day_return["id"], DAY)
+    _place_on_day(gone_return["id"], DAY)
+    # 隔天在別門市辦理，歸屬仍是原單的營業日與門市。
+    _process_on(next_day_return["id"], NEXT_DAY)
+
     day = _daily(client, headers, DAY)
     _assert_matches_points_total(day)
-    # 同一天的兌換與退貨各列一筆，整筆退光也不抵銷掉。隔天在別門市的退貨不算回今天。
+    # 同一商品的兌換與退貨各列一筆，整筆退光也不抵銷掉。隔天在別門市辦的退貨算回原單這天。
     assert day["pointsRedemption"] == _expected([
         _item(priced, "SKU-RET-A", quantity=2, discount=720, is_return=False),
-        _item(priced, "SKU-RET-A", quantity=-1, discount=-360, is_return=True),
+        _item(priced, "SKU-RET-A", quantity=-2, discount=-720, is_return=True),
         _item(wiped, "SKU-RET-B", quantity=1, discount=360, is_return=False),
         _item(wiped, "SKU-RET-B", quantity=-1, discount=-360, is_return=True),
     ])
     store_day = _daily(client, headers, DAY, storeName=STORE)
     assert store_day["pointsRedemption"] == day["pointsRedemption"]
+    assert _daily(client, headers, DAY, storeName=OTHER_STORE)["pointsRedemption"] == _expected([])
 
     nxt = _daily(client, headers, NEXT_DAY)
     _assert_matches_points_total(nxt)
     assert nxt["pointsRedemption"] == _expected([
-        _item(priced, "SKU-RET-A", quantity=-1, discount=-360, is_return=True),
         _item(later, "SKU-RET-C", quantity=1, discount=300, is_return=False),
     ])
-    assert _daily(client, headers, NEXT_DAY, storeName=STORE)["pointsRedemption"]["items"] == [
-        _item(later, "SKU-RET-C", quantity=1, discount=300, is_return=False),
-    ]
-    assert _daily(client, headers, NEXT_DAY, storeName=OTHER_STORE)["pointsRedemption"]["items"] == [
-        _item(priced, "SKU-RET-A", quantity=-1, discount=-360, is_return=True),
-    ]
+    assert _daily(client, headers, NEXT_DAY, storeName=STORE)["pointsRedemption"] == nxt["pointsRedemption"]
+    assert _daily(client, headers, NEXT_DAY, storeName=OTHER_STORE)["pointsRedemption"] == _expected([])
 
     month = _monthly(client, headers)
     _assert_matches_points_total(month)
@@ -326,37 +334,40 @@ def test_payment_filter_limits_points_lines_the_same_way_as_the_points_total(cli
 def test_month_lists_a_later_return_separately_from_the_redemption(client, google_jwks):
     headers, _token = _ready(client, google_jwks)
     product = _product(client, headers, "SKU-DEC", 500)
+    same_day = _product(client, headers, "SKU-DEC-SAME", 500)
     sale = _checkout(client, headers, {
         "items": [{"productId": product, "quantity": 2, "unitPrice": 140, "pointsDiscountApplied": True}],
         "payments": _cash(280),
     })
-    partial = _return_one(client, headers, sale, -140)
-    same_day = _product(client, headers, "SKU-DEC-SAME", 500)
     same_sale = _checkout(client, headers, {
         "items": [{"productId": same_day, "quantity": 1, "unitPrice": 140, "pointsDiscountApplied": True}],
         "payments": _cash(140),
     })
-    same_return = _return_one(client, headers, same_sale, -140)
-
     sale_day = date(2026, 12, 3)
     return_day = date(2026, 12, 7)
     _place_on_day(sale["id"], sale_day)
     _place_on_day(same_sale["id"], sale_day)
+
+    partial = _return_one(client, headers, sale, -140)
+    same_return = _return_one(client, headers, same_sale, -140)
     _place_on_day(same_return["id"], sale_day)
-    _place_on_day(partial["id"], return_day)
+    # 12/7 才辦的退貨，歸屬原單的 12/3。
+    _process_on(partial["id"], return_day)
 
     opened = _daily(client, headers, sale_day)
     _assert_matches_points_total(opened)
     assert opened["pointsRedemption"] == _expected([
         _item(product, "SKU-DEC", quantity=2, discount=720, is_return=False),
+        _item(product, "SKU-DEC", quantity=-1, discount=-360, is_return=True),
         _item(same_day, "SKU-DEC-SAME", quantity=1, discount=360, is_return=False),
         _item(same_day, "SKU-DEC-SAME", quantity=-1, discount=-360, is_return=True),
     ])
 
     later = _daily(client, headers, return_day)
-    assert later["pointsRedemption"] == _expected([
-        _item(product, "SKU-DEC", quantity=-1, discount=-360, is_return=True),
-    ])
+    _assert_matches_points_total(later)
+    assert later["pointsRedemption"] == _expected([])
+    # 跨日退款區塊照舊列出這張退貨單，點數兌換區塊不重複列。
+    assert later["crossPeriodRefunds"]["count"] == 1
 
     month = _monthly(client, headers, "2026-12")
     _assert_matches_points_total(month)
@@ -372,3 +383,65 @@ def test_month_lists_a_later_return_separately_from_the_redemption(client, googl
     assert month["pointsRedemption"]["returnedDiscountAmount"] == -720
     assert month["pointsRedemption"]["totalQuantity"] == 1
     assert month["pointsRedemption"]["totalDiscountAmount"] == 360
+    assert month["crossPeriodRefunds"]["count"] == 0
+
+
+def test_cross_month_points_return_hits_the_original_month(client, google_jwks):
+    headers, _token = _ready(client, google_jwks)
+    product = _product(client, headers, "SKU-XMONTH", 500)
+    sale = _checkout(client, headers, {
+        "items": [{"productId": product, "quantity": 2, "unitPrice": 140, "pointsDiscountApplied": True}],
+        "payments": _cash(280),
+    })
+    sale_day = date(2026, 5, 30)
+    _place_on_day(sale["id"], sale_day)
+    refund = _return_one(client, headers, sale, -140)
+    _process_on(refund["id"], date(2026, 6, 2))
+
+    may = _monthly(client, headers, "2026-05")
+    _assert_matches_points_total(may)
+    assert may["pointsRedemption"] == _expected([
+        _item(product, "SKU-XMONTH", quantity=2, discount=720, is_return=False),
+        _item(product, "SKU-XMONTH", quantity=-1, discount=-360, is_return=True),
+    ])
+    assert may["crossPeriodRefunds"]["count"] == 0
+
+    june = _monthly(client, headers, "2026-06")
+    _assert_matches_points_total(june)
+    assert june["pointsRedemption"] == _expected([])
+    # 跨月退款區塊照舊列出這張退貨單。
+    assert june["crossPeriodRefunds"]["count"] == 1
+    assert _daily(client, headers, date(2026, 6, 2))["pointsRedemption"] == _expected([])
+
+
+def test_exchange_return_line_is_not_listed_as_a_points_return(client, google_jwks):
+    headers, _token = _ready(client, google_jwks)
+    redeemed = _product(client, headers, "SKU-EXC-A", 500)
+    other = _product(client, headers, "SKU-EXC-B", 500)
+    sale = _checkout(client, headers, {
+        "items": [{"productId": redeemed, "quantity": 1, "unitPrice": 140, "pointsDiscountApplied": True}],
+        "payments": _cash(140),
+    })
+    _place_on_day(sale["id"], DAY)
+    line = sale["items"][0]
+    exchange = _checkout(client, headers, {
+        "items": [
+            {
+                "productId": redeemed,
+                "quantity": -1,
+                "originalOrderId": sale["id"],
+                "originalOrderItemId": line["id"],
+            },
+            {"productId": other, "quantity": 1},
+        ],
+        "payments": _cash(360),
+    })
+    _place_on_day(exchange["id"], DAY)
+
+    body = _daily(client, headers, DAY)
+    _assert_matches_points_total(body)
+    # 換貨單裡的負數量列不算退貨，跟主報表的點數折抵一致。
+    assert body["pointsRedemption"] == _expected([
+        _item(redeemed, "SKU-EXC-A", quantity=1, discount=360, is_return=False),
+    ])
+    assert body["totalPointsDiscountAmount"] == 360

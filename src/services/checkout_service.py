@@ -10,7 +10,7 @@ from typing import List, Optional, Sequence
 
 from sqlalchemy import and_, case, exists, false as sql_false, func, or_, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, aliased, selectinload
 from sqlalchemy.sql.elements import ColumnElement
 
 from src.core.exceptions import BusinessException
@@ -29,6 +29,7 @@ from src.schemas.checkout import (
     CheckoutOrderItem as CheckoutOrderItemSchema,
     CheckoutOrderSearchResponse,
     CheckoutReceipt,
+    CrossPeriodRefunds,
     DailyReportPaymentStat,
     DailyReportResponse,
     MonthlyReportResponse,
@@ -36,6 +37,7 @@ from src.schemas.checkout import (
     PointsRedemptionReport,
     CreateOrderItem,
     CreateOrderRequest,
+    OrderKind,
     OrderStatus,
     PaymentChange,
     PaymentChangeLine,
@@ -219,6 +221,53 @@ def _with_payment_method(stmt, payment_method: Optional[str | Sequence[str]]):
     )
 
 
+def _has_positive_line(order_id_col) -> ColumnElement:
+    """這張單有任何正數量列（銷售或換貨）。"""
+    line = aliased(CheckoutOrderItem)
+    return exists(select(line.id).where(line.order_id == order_id_col, line.quantity > 0))
+
+
+def _has_negative_line(order_id_col) -> ColumnElement:
+    line = aliased(CheckoutOrderItem)
+    return exists(select(line.id).where(line.order_id == order_id_col, line.quantity < 0))
+
+
+def _is_return_order(order_id_col) -> ColumnElement:
+    """退貨單：整張只有負數量列。有任何正數量列就是換貨（或一般銷售）。"""
+    return and_(_has_negative_line(order_id_col), ~_has_positive_line(order_id_col))
+
+
+def _attributed_store():
+    """報表與訂單列表用的歸屬門市。
+
+    有綁原單的退貨單算原單門市（一張退貨單的原單都在同一個營業日，萬一分屬多間門市取名稱最小的一間）；
+    未綁原單的退貨、銷售與換貨都算結帳（辦理）門市 branch_id。
+    """
+    line = aliased(CheckoutOrderItem)
+    original = aliased(CheckoutOrder)
+    original_store = (
+        select(func.min(original.branch_id))
+        .select_from(line)
+        .join(original, original.id == line.original_order_id)
+        .where(line.order_id == CheckoutOrder.id, line.quantity < 0)
+        .correlate(CheckoutOrder)
+        .scalar_subquery()
+    )
+    return case(
+        (_has_positive_line(CheckoutOrder.id), CheckoutOrder.branch_id),
+        else_=func.coalesce(original_store, CheckoutOrder.branch_id),
+    )
+
+
+def order_kind(items) -> OrderKind:
+    quantities = [item.quantity for item in items]
+    if quantities and all(quantity < 0 for quantity in quantities):
+        return OrderKind.RETURN
+    if any(quantity < 0 for quantity in quantities):
+        return OrderKind.EXCHANGE
+    return OrderKind.SALE
+
+
 def _payment_stats(row: "DailySummaryRow", counts: dict, payment_types: Optional[list[str]]) -> List[DailyReportPaymentStat]:
     amounts = row.payments or {}
     positive = sum(max(0, int(amount or 0)) for amount in amounts.values())
@@ -264,11 +313,13 @@ def _to_daily_report(
     row: "DailySummaryRow",
     counts: dict,
     payment_types: Optional[list[str]],
+    cross: CrossPeriodRefunds,
     points: PointsRedemptionReport,
 ) -> DailyReportResponse:
     return DailyReportResponse(
         date=row.day,
         paymentStats=_payment_stats(row, counts, payment_types),
+        crossPeriodRefunds=cross,
         pointsRedemption=points,
         **_report_totals(row),
     )
@@ -279,14 +330,62 @@ def _to_monthly_report(
     row: "DailySummaryRow",
     counts: dict,
     payment_types: Optional[list[str]],
+    cross: CrossPeriodRefunds,
     points: PointsRedemptionReport,
 ) -> MonthlyReportResponse:
     return MonthlyReportResponse(
         month=month,
         paymentStats=_payment_stats(row, counts, payment_types),
+        crossPeriodRefunds=cross,
         pointsRedemption=points,
         **_report_totals(row),
     )
+
+
+@dataclass
+class CrossPeriodRow:
+    """跨日／跨月退款的加總（不進本期加總）。payments 依付款方式：金額（退款為負）與付款列數。"""
+
+    count: int = 0
+    returned_qty: int = 0
+    refund_amount: int = 0
+    payments: Optional[dict] = None
+    payment_counts: Optional[dict] = None
+
+    def add(self, order: CheckoutOrder, pay_types: Optional[list[str]]) -> None:
+        if self.payments is None:
+            self.payments = {}
+        if self.payment_counts is None:
+            self.payment_counts = {}
+        self.count += 1
+        self.returned_qty += sum(abs(item.quantity) for item in order.items if item.quantity < 0)
+        self.refund_amount += sum(abs(item.subtotal) for item in order.items if item.quantity < 0)
+        for payment in order.payments:
+            if pay_types is not None and payment.type not in pay_types:
+                continue
+            self.payments[payment.type] = self.payments.get(payment.type, 0) + int(payment.amount)
+            self.payment_counts[payment.type] = self.payment_counts.get(payment.type, 0) + 1
+
+    def to_schema(self) -> CrossPeriodRefunds:
+        amounts = self.payments or {}
+        counts = self.payment_counts or {}
+        refunded = sum(abs(min(0, int(amount))) for amount in amounts.values())
+        stats: List[DailyReportPaymentStat] = []
+        for ptype, label in PAYMENT_METHOD_LABELS.items():
+            amount = int(amounts.get(ptype, 0) or 0)
+            count = int(counts.get(ptype, 0) or 0)
+            if count == 0 and amount == 0:
+                continue
+            percentage = (abs(min(0, amount)) / refunded * 100) if refunded > 0 else 0.0
+            stats.append(
+                DailyReportPaymentStat(type=ptype, label=label, count=count, totalAmount=amount, percentage=percentage)
+            )
+        return CrossPeriodRefunds(
+            count=self.count,
+            returnedQuantity=self.returned_qty,
+            refundAmount=self.refund_amount,
+            paymentStats=stats,
+        )
 
 
 def _sum_summary_rows(rows: List["DailySummaryRow"], *, store_label: str, day: date) -> "DailySummaryRow":
@@ -414,6 +513,34 @@ def _points_discount_sql():
     return capped * CheckoutOrderItem.quantity
 
 
+def _line_discount_sql():
+    """SQL：寫入時這一列算進訂單折讓（discount_amount）的金額，與 _apply_writes 相同。"""
+    after_points = case(
+        (CheckoutOrderItem.original_price < POINTS_DISCOUNT_AMOUNT, 0),
+        else_=CheckoutOrderItem.original_price - POINTS_DISCOUNT_AMOUNT,
+    )
+    return case(
+        (
+            CheckoutOrderItem.points_discount_applied.is_(True),
+            (after_points - CheckoutOrderItem.unit_price) * CheckoutOrderItem.quantity,
+        ),
+        (
+            CheckoutOrderItem.is_manual_price.is_(True),
+            (CheckoutOrderItem.original_price - CheckoutOrderItem.unit_price) * CheckoutOrderItem.quantity,
+        ),
+        else_=0,
+    )
+
+
+def _exchange_return_discount_sql():
+    """換貨單的負數量列要加到報表折讓的金額。
+
+    報表上換回的原貨價（|小計|）算手動折讓；這一列寫入時已算進訂單折讓的部分要扣回，
+    點數旗標的部分則在點數折抵那邊排除，所以換貨單的折讓 = 正數量列的折讓 + 換回原貨價。
+    """
+    return -CheckoutOrderItem.subtotal - _line_discount_sql()
+
+
 def _to_item_schema(item: CheckoutOrderItem) -> CheckoutOrderItemSchema:
     return CheckoutOrderItemSchema(
         id=item.id,
@@ -450,6 +577,8 @@ def _to_order_schema(order: CheckoutOrder) -> CheckoutOrderSchema:
         cashierId=order.cashier_id,
         cashierName=order.cashier_name,
         status=OrderStatus(order.status),
+        kind=order_kind(order.items),
+        businessDate=order.business_date,
         customerId=order.customer_id,
         customerName=order.customer_name,
         customerPhone=order.customer_phone,
@@ -614,13 +743,22 @@ class CheckoutService:
         business_date: Optional[date] = None,
         business_date_from: Optional[date] = None,
         business_date_to: Optional[date] = None,
+        processed_from: Optional[date] = None,
+        processed_to: Optional[date] = None,
+        cross_period: bool = False,
         cashier_id: Optional[str | Sequence[str]] = None,
     ):
-        """Same WHERE as GET /checkout/orders, without sort or pagination."""
+        """Same WHERE as GET /checkout/orders, without sort or pagination.
+
+        business_date* 篩選歸屬營業日（business_date 欄位）。processed_* 篩選實際辦理日
+        （created_at 的台北日期，含起迄）。cross_period 只留「辦理日在 processed 區間內、
+        歸屬營業日在區間外」的退貨單（報表的跨日／跨月退款），此時門市篩選改用辦理門市。
+        """
+        if cross_period and (processed_from is None or processed_to is None):
+            _raise(422, BusinessErrorCode.INVALID_PAYMENT, "跨期退款必須指定辦理日期或月份")
         stmt = select(CheckoutOrder)
         stores = scope_values(store_name)
         if stores is not None:
-            # 只看在這些門市結帳的訂單（branch_id 是結帳當下的登入門市；退貨單算處理退貨的門市）。
             if not stores:
                 stmt = stmt.where(sql_false())
             else:
@@ -631,7 +769,12 @@ class CheckoutService:
                         code=BusinessErrorCode.STORE_NOT_FOUND,
                         message="找不到門市",
                     )
-                stmt = stmt.where(CheckoutOrder.branch_id.in_(stores))
+                if cross_period:
+                    # 跨期退款是辦理門市當天收銀的錢，算辦理門市。
+                    stmt = stmt.where(CheckoutOrder.branch_id.in_(stores))
+                else:
+                    # 歸屬門市：有綁原單的退貨算原單門市，其他算結帳門市。
+                    stmt = stmt.where(_attributed_store().in_(stores))
         cashiers = scope_values(cashier_id)
         if cashiers is not None:
             # 結帳快照的 cashier_id 是 oauth_account.id，不是 email。找不到帳號時跟未知門市一樣拒絕。
@@ -667,18 +810,26 @@ class CheckoutService:
         if end_utc is not None:
             stmt = stmt.where(CheckoutOrder.created_at < end_utc)
         if business_date is not None:
-            # 營業日固定台北：用 created_at 的台北日界篩選，不依賴 business_date 欄位。
-            day_start, day_end = taipei_day_range(business_date)
-            stmt = stmt.where(
-                CheckoutOrder.created_at >= day_start,
-                CheckoutOrder.created_at < day_end,
-            )
+            # 歸屬營業日：跨日退貨記在原單那天，所以用 business_date 欄位，不用 created_at。
+            stmt = stmt.where(CheckoutOrder.business_date == business_date)
         if business_date_from is not None:
-            range_start, _ = taipei_day_range(business_date_from)
-            stmt = stmt.where(CheckoutOrder.created_at >= range_start)
+            stmt = stmt.where(CheckoutOrder.business_date >= business_date_from)
         if business_date_to is not None:
-            _, range_end = taipei_day_range(business_date_to)
+            stmt = stmt.where(CheckoutOrder.business_date <= business_date_to)
+        if processed_from is not None:
+            range_start, _ = taipei_day_range(processed_from)
+            stmt = stmt.where(CheckoutOrder.created_at >= range_start)
+        if processed_to is not None:
+            _, range_end = taipei_day_range(processed_to)
             stmt = stmt.where(CheckoutOrder.created_at < range_end)
+        if cross_period:
+            stmt = stmt.where(
+                _is_return_order(CheckoutOrder.id),
+                or_(
+                    CheckoutOrder.business_date < processed_from,
+                    CheckoutOrder.business_date > processed_to,
+                ),
+            )
         if min_amount is not None:
             stmt = stmt.where(CheckoutOrder.total_amount >= min_amount)
         if max_amount is not None:
@@ -738,6 +889,9 @@ class CheckoutService:
         business_date: Optional[date] = None,
         business_date_from: Optional[date] = None,
         business_date_to: Optional[date] = None,
+        processed_from: Optional[date] = None,
+        processed_to: Optional[date] = None,
+        cross_period: bool = False,
         payment_method: Optional[str | Sequence[str]] = None,
         cashier_id: Optional[str | Sequence[str]] = None,
     ) -> CheckoutOrderSearchResponse:
@@ -756,6 +910,9 @@ class CheckoutService:
             business_date=business_date,
             business_date_from=business_date_from,
             business_date_to=business_date_to,
+            processed_from=processed_from,
+            processed_to=processed_to,
+            cross_period=cross_period,
             cashier_id=cashier_id,
         )
         stmt = _with_payment_method(stmt, payment_method)
@@ -821,6 +978,10 @@ class CheckoutService:
         def _by_day(rows) -> dict:
             return {_as_date(row[0]): row[1:] for row in rows}
 
+        # 換貨（有正數量列的單）裡的負數量列不算退貨／退款；換回的原貨價記成折讓。
+        revenue_is_exchange = _has_positive_line(revenue.c.id)
+        base_is_return = _is_return_order(base.c.id)
+
         totals = _by_day(
             self.db.execute(
                 select(
@@ -853,8 +1014,23 @@ class CheckoutService:
                         func.sum(
                             case(
                                 (
-                                    CheckoutOrderItem.points_discount_applied.is_(True),
+                                    and_(
+                                        CheckoutOrderItem.points_discount_applied.is_(True),
+                                        or_(CheckoutOrderItem.quantity > 0, ~revenue_is_exchange),
+                                    ),
                                     _points_discount_sql(),
+                                ),
+                                else_=0,
+                            )
+                        ),
+                        0,
+                    ),
+                    func.coalesce(
+                        func.sum(
+                            case(
+                                (
+                                    and_(CheckoutOrderItem.quantity < 0, revenue_is_exchange),
+                                    _exchange_return_discount_sql(),
                                 ),
                                 else_=0,
                             )
@@ -884,6 +1060,7 @@ class CheckoutService:
                 )
                 .select_from(base)
                 .join(CheckoutOrderItem, CheckoutOrderItem.order_id == base.c.id)
+                .where(base_is_return)
                 .group_by(base.c.business_date)
             ).all()
         )
@@ -895,6 +1072,7 @@ class CheckoutService:
                     CheckoutOrderItem,
                     and_(CheckoutOrderItem.order_id == base.c.id, CheckoutOrderItem.quantity < 0),
                 )
+                .where(base_is_return)
                 .group_by(base.c.business_date)
             ).all()
         )
@@ -952,7 +1130,7 @@ class CheckoutService:
         rows: List[DailySummaryRow] = []
         for day in days:
             order_count, revenue_amount, discount, shipping = totals.get(day, (0, 0, 0, 0))
-            sold, gross, points = item_stats.get(day, (0, 0, 0))
+            sold, gross, points, exchange_discount = item_stats.get(day, (0, 0, 0, 0))
             returned_qty, refund_amount = returns.get(day, (0, 0))
             (return_count,) = return_orders.get(day, (0,))
             cash_in, cash_out, cash_net = cash.get(day, (0, 0, 0))
@@ -967,7 +1145,7 @@ class CheckoutService:
                     revenue=revenue_n,
                     orders=orders_n,
                     sold_qty=sold_n,
-                    discount=_num(discount),
+                    discount=_num(discount) + _num(exchange_discount),
                     points=_num(points),
                     returned_qty=returned_n,
                     return_orders=_num(return_count),
@@ -991,8 +1169,10 @@ class CheckoutService:
         pay_types = payment_scope(payment_method)
         row = self.daily_summary_rows(payment_method=pay_types, **filters)[0]
         counts = self._payment_line_counts(payment_method=pay_types, **filters)
+        day = filters["business_date"]
+        cross = self.cross_period_refunds(day, day, payment_method=pay_types, **filters)
         points = self._points_redemption(payment_method=pay_types, **filters)
-        return _to_daily_report(row, counts, pay_types, points)
+        return _to_daily_report(row, counts, pay_types, cross.to_schema(), points)
 
     def monthly_report(self, *, month: str, payment_method: Optional[str | Sequence[str]] = None, **filters) -> MonthlyReportResponse:
         """SQL 加總的當月報表，語意與 daily_report 相同，範圍是該月所有台北營業日。"""
@@ -1010,8 +1190,48 @@ class CheckoutService:
         store_label = store_label_text(filters.get("store_name"))
         row = _sum_summary_rows(rows, store_label=store_label, day=first)
         counts = self._payment_line_counts(payment_method=pay_types, **filters)
+        cross = self.cross_period_refunds(first, last, payment_method=pay_types, **filters)
         points = self._points_redemption(payment_method=pay_types, **filters)
-        return _to_monthly_report(f"{first.year:04d}-{first.month:02d}", row, counts, pay_types, points)
+        return _to_monthly_report(
+            f"{first.year:04d}-{first.month:02d}", row, counts, pay_types, cross.to_schema(), points
+        )
+
+    def _cross_period_orders(self, start: date, end: date, *, payment_method: Optional[str | Sequence[str]], **filters):
+        """辦理日在 [start, end]、歸屬營業日在區間外的退貨單（含品項與付款）。"""
+        scoped = {
+            **filters,
+            "business_date": None,
+            "business_date_from": None,
+            "business_date_to": None,
+            "processed_from": start,
+            "processed_to": end,
+            "cross_period": True,
+        }
+        stmt = _with_payment_method(self._filtered_orders(**scoped), payment_method)
+        return self.db.scalars(
+            stmt.options(selectinload(CheckoutOrder.items), selectinload(CheckoutOrder.payments))
+        ).unique().all()
+
+    def cross_period_refunds(
+        self, start: date, end: date, *, payment_method: Optional[str | Sequence[str]] = None, **filters
+    ) -> CrossPeriodRow:
+        """報表的跨日（start == end）／跨月退款。付款篩選與明細列表相同：只看含該付款方式的單。"""
+        result = CrossPeriodRow()
+        pay_types = payment_scope(payment_method)
+        for order in self._cross_period_orders(start, end, payment_method=pay_types, **filters):
+            result.add(order, pay_types)
+        return result
+
+    def cross_day_refunds_by_day(
+        self, days: Sequence[date], *, payment_method: Optional[str | Sequence[str]] = None, **filters
+    ) -> dict[date, CrossPeriodRow]:
+        """多個營業日各自的跨日退款（CSV 匯出用）。只回有跨日退款的日期。"""
+        rows: dict[date, CrossPeriodRow] = {}
+        for day in days:
+            row = self.cross_period_refunds(day, day, payment_method=payment_method, **filters)
+            if row.count:
+                rows[day] = row
+        return rows
 
     def _points_redemption(self, *, payment_method: Optional[str | Sequence[str]] = None, **filters) -> PointsRedemptionReport:
         """該期間用點數折抵的品項。兌換與退貨分開列，不互相抵銷。
@@ -1019,7 +1239,8 @@ class CheckoutService:
         一列算點數兌換，當且僅當 checkout_order_item.points_discount_applied 為真。
         折扣 = min(原價, 360) × 數量，與 totalPointsDiscountAmount 相同，不含扣完點數後的手動改價。
         數量 > 0 是兌換，數量 < 0 是退貨。同一商品兩邊都有時列成兩筆，兌換在前。
-        退貨算在退貨單自己的營業日與結帳門市，不回寫原銷售日。數量與折扣維持正負號。
+        退貨單（整張只有負數量列）跟主報表同一個規則：算原單的營業日與門市（見 _attributed_store、_attributed_business_date），
+        不是辦理當天。換貨單算它自己的營業日，其中的負數量列不算退貨（同 totalPointsDiscountAmount）。數量與折扣維持正負號。
         付款方式篩選跟點數總額一樣。某一邊件數與折扣都是 0 時，那一筆不列出。
         """
         _base, revenue, _pay_types = self._payment_split(payment_method, **filters)
@@ -1036,6 +1257,8 @@ class CheckoutService:
             .select_from(revenue)
             .join(CheckoutOrderItem, CheckoutOrderItem.order_id == revenue.c.id)
             .where(CheckoutOrderItem.points_discount_applied.is_(True))
+            # 換貨單（有正數量列）裡的負數量列不算退貨，跟 totalPointsDiscountAmount 一樣不列。
+            .where(or_(CheckoutOrderItem.quantity > 0, ~_has_positive_line(revenue.c.id)))
             .group_by(
                 CheckoutOrderItem.product_id,
                 CheckoutOrderItem.sku,
@@ -1399,7 +1622,7 @@ class CheckoutService:
         # 只讀一次時鐘：created_at、單號與營業日都來自同一個時間點。
         now = utc_now()
         now_taipei = now.astimezone(TAIPEI)
-        business_date = now_taipei.date()
+        business_date = self._attributed_business_date(data, drafts, now_taipei.date())
         order_id = _new_id("ord")
         self._last_order_id = order_id
         order = CheckoutOrder(
@@ -1511,6 +1734,32 @@ class CheckoutService:
             customer.total_spent = max(0, customer.total_spent + total_amount)
             customer.updated_at = now
         self.db.commit()
+
+    def _attributed_business_date(
+        self, data: CreateOrderRequest, drafts: Sequence[_DraftLine], today: date
+    ) -> date:
+        """訂單的歸屬營業日。
+
+        - 退貨單（整張只有負數量列）：有綁原單用原單的營業日；原單分屬不同營業日時 422，
+          請前端拆成多張。完全沒綁原單時用店員填的 businessDate（不檢查合理性），沒填 = 今天。
+        - 銷售與換貨（有任何正數量列）：今天。
+        """
+        if not drafts or any(line.quantity > 0 for line in drafts):
+            return today
+        original_dates = {
+            line.original_item.order.business_date
+            for line in drafts
+            if line.original_item is not None
+        }
+        if len(original_dates) > 1:
+            _raise(
+                422,
+                BusinessErrorCode.RETURN_ORIGINAL_DATES_MIXED,
+                "一張退貨單只能退同一個營業日的原單，請依原單日期分開退貨",
+            )
+        if original_dates:
+            return next(iter(original_dates))
+        return data.business_date or today
 
     def _check_payments(self, payments: Sequence[PaymentTender], total_amount: int) -> None:
         paid = sum(payment.amount for payment in payments)

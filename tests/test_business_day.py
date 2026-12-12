@@ -1,6 +1,7 @@
 """營業日固定台北：查詢日界用 Asia/Taipei；回應時間一律是帶時區的 UTC。"""
 
 from datetime import date, datetime, timezone
+from zoneinfo import ZoneInfo
 
 from src.core.timeutil import as_utc, taipei_day_range
 from src.db.session import SessionFactory
@@ -8,6 +9,7 @@ from src.models.checkout import CheckoutOrder
 from src.models.location import InventoryMovement
 from tests.test_auth import ADMIN_EMAIL, _add_account, _add_store, _auth, _login, _select
 
+TAIPEI = ZoneInfo("Asia/Taipei")
 ORDERS = "/api/v1/checkout/orders"
 LOGS = "/api/v1/inventory/logs"
 
@@ -53,6 +55,8 @@ def _set_order_time(order_id, when):
     try:
         order = db.get(CheckoutOrder, order_id)
         order.created_at = when
+        # 正常資料的 business_date 就是 created_at 的台北日期。
+        order.business_date = as_utc(when).astimezone(TAIPEI).date()
         db.commit()
     finally:
         db.close()
@@ -96,6 +100,10 @@ def test_business_date_uses_taipei_day_boundaries(client, google_jwks):
     assert found(businessDate="2026-12-01") == {ids["first"], ids["last"]}
     assert found(businessDate="2026-11-30") == {ids["prev_last"]}
     assert found(businessDate="2026-12-02") == {ids["next_first"]}
+    # 辦理日（createdAt 的台北日期）也用台北日界。
+    assert found(processedDate="2026-12-01") == {ids["first"], ids["last"]}
+    assert found(processedDate="2026-11-30") == {ids["prev_last"]}
+    assert found(processedMonth="2026-12") == {ids["first"], ids["last"], ids["next_first"]}
     # 舊的 startDate/endDate 仍可用，帶 +08:00 會先換成 UTC 再比。
     assert found(startDate="2026-12-01T00:00:00+08:00", endDate="2026-12-02T00:00:00+08:00") == {
         ids["first"],
