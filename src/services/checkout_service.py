@@ -1771,11 +1771,16 @@ class CheckoutService:
     def _attributed_branch_id(
         self, data: CreateOrderRequest, drafts: Sequence[_DraftLine]
     ) -> Optional[str]:
-        """未綁原單的退貨可由店員手動指定歸屬門市；其他單據忽略。"""
+        """退貨單的歸屬門市：有綁原單寫入原單門市（多門市取名稱最小），未綁原單取店員手動指定；銷售與換貨為 None。"""
         if not drafts or any(line.quantity > 0 for line in drafts):
             return None
-        if any(line.original_item is not None for line in drafts):
-            return None
+        original_branches = sorted({
+            line.original_item.order.branch_id
+            for line in drafts
+            if line.original_item is not None and line.original_item.order.branch_id
+        })
+        if original_branches:
+            return original_branches[0]
         raw = (data.attributed_branch_id or "").strip()
         return raw or None
 

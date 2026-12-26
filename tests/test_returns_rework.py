@@ -491,8 +491,8 @@ def test_attributed_branch_ignored_for_linked_return_sale_and_exchange(client, g
 
     sale = _checkout(client, headers, {
         "attributedBranchId": "門市B",
-        "items": [{"productId": car, "quantity": 2}],
-        "payments": [{"type": "cash", "name": "現金", "amount": 1000}],
+        "items": [{"productId": car, "quantity": 3}],
+        "payments": [{"type": "cash", "name": "現金", "amount": 1500}],
     })
     assert sale["attributedBranchId"] is None
 
@@ -501,7 +501,20 @@ def test_attributed_branch_ignored_for_linked_return_sale_and_exchange(client, g
         "items": [_return_line(sale)],
         "payments": [{"type": "cash", "name": "現金退款", "amount": -500}],
     })
-    assert linked_refund["attributedBranchId"] is None
+    # 有綁原單的退貨忽略請求的 attributedBranchId，直接寫入原單的 branch_id
+    assert linked_refund["attributedBranchId"] == "門市A"
+
+    # 跨門市辦理有綁原單的退貨：branchId 是辦理門市、attributedBranchId 寫入原單門市
+    _add_store("門市B")
+    _select(client, _token, "門市B")
+    cross_store_refund = _checkout(client, headers, {
+        "attributedBranchId": "門市C",
+        "items": [_return_line(sale)],
+        "payments": [{"type": "cash", "name": "現金退款", "amount": -500}],
+    })
+    assert cross_store_refund["branchId"] == "門市B"
+    assert cross_store_refund["attributedBranchId"] == "門市A"
+    _select(client, _token, "門市A")
 
     exchange = _checkout(client, headers, {
         "attributedBranchId": "門市B",
