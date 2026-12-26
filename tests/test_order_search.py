@@ -122,7 +122,7 @@ def test_amount_paging_and_returnable_quantity(client, google_jwks):
 
 
 def test_store_name_filters_orders_by_checkout_store(client, google_jwks):
-    """storeName：只列在該門市結帳的訂單（branchId）。退貨單算處理退貨的門市；不帶 = 全部門市。"""
+    """storeName：歸屬門市。銷售算結帳門市（branchId）；有綁原單的退貨算原單門市；不帶 = 全部門市。"""
     from src.db.session import SessionFactory
     from src.models.checkout import CheckoutOrder
 
@@ -169,13 +169,14 @@ def test_store_name_filters_orders_by_checkout_store(client, google_jwks):
     everything = _search(client, headers, pageSize=100)
     assert everything["total"] == 4
     main = _search(client, headers, storeName="奇可門市", pageSize=100)
-    assert _numbers(main) == [main_sale["orderNumber"]]
-    assert main["items"][0]["branchName"] == "奇可門市"
+    # 在快閃店辦理、但退的是奇可門市的單：算原單門市。
+    assert set(_numbers(main)) == {main_sale["orderNumber"], popup_return["orderNumber"]}
+    assert {row["branchName"] for row in main["items"]} == {"奇可門市", "台南快閃店"}
     popup = _search(client, headers, storeName=" 台南快閃店 ", pageSize=100)
-    assert set(_numbers(popup)) == {popup_sale["orderNumber"], popup_return["orderNumber"]}
+    assert set(_numbers(popup)) == {popup_sale["orderNumber"]}
     # 跟其他條件一起用，也跟分頁一起用。
-    assert _numbers(_search(client, headers, storeName="台南快閃店", maxAmount=0)) == [popup_return["orderNumber"]]
-    paged = _search(client, headers, storeName="台南快閃店", page=1, pageSize=1)
+    assert _numbers(_search(client, headers, storeName="奇可門市", maxAmount=0)) == [popup_return["orderNumber"]]
+    paged = _search(client, headers, storeName="奇可門市", page=1, pageSize=1)
     assert paged["total"] == 2
     assert len(paged["items"]) == 1
     # 空白 = 沒帶。
