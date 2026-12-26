@@ -171,6 +171,13 @@ def search_checkout_orders(
     minAmount: Optional[int] = Query(None),
     maxAmount: Optional[int] = Query(None),
     status_filter: Optional[OrderStatusQuery] = Query(None, alias="status"),
+    returnableOnly: bool = Query(
+        False,
+        description=(
+            "查原單退貨用：只回至少有一列正數量（可作為退貨原單）的銷售單或換貨單，"
+            "排除整張都是負數量列的純退貨單。"
+        ),
+    ),
     page: int = Query(1, ge=1),
     pageSize: int = Query(20, ge=1, le=100),
     store_names: Optional[list[str]] = Depends(_store_names),
@@ -206,6 +213,7 @@ def search_checkout_orders(
         processed_to=processed_to,
         cross_period=crossPeriod,
         payment_method=payment_methods,
+        returnable_only=returnableOnly,
     )
 
 

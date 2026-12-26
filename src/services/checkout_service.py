@@ -936,6 +936,7 @@ class CheckoutService:
         cross_period: bool = False,
         payment_method: Optional[str | Sequence[str]] = None,
         cashier_id: Optional[str | Sequence[str]] = None,
+        returnable_only: bool = False,
     ) -> CheckoutOrderSearchResponse:
         stmt = self._filtered_orders(
             customer_id=customer_id,
@@ -958,6 +959,9 @@ class CheckoutService:
             cashier_id=cashier_id,
         )
         stmt = _with_payment_method(stmt, payment_method)
+        if returnable_only:
+            # 查原單退貨：純退貨單（整張都是負數量列）不能當原單，先排除再算總數與分頁。
+            stmt = stmt.where(_has_positive_line(CheckoutOrder.id))
         total = self.db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
         rows = self.db.scalars(
             stmt.options(*_order_options())
