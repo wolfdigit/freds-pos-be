@@ -522,3 +522,84 @@ def test_attributed_branch_ignored_for_linked_return_sale_and_exchange(client, g
         "payments": [{"type": "cash", "name": "現金", "amount": 0}],
     })
     assert exchange["attributedBranchId"] is None
+
+
+def _set_order_time(order_id: str, business_day: date, created_at) -> None:
+    from src.models.checkout import CheckoutOrder
+    with SessionFactory() as db:
+        row = db.get(CheckoutOrder, order_id)
+        assert row is not None
+        row.business_date = business_day
+        row.created_at = created_at
+        db.commit()
+
+
+def _ordered_ids(client, headers, **params) -> list[str]:
+    response = client.get(ORDERS, params={"pageSize": 100, **params}, headers=headers)
+    assert response.status_code == 200, response.text
+    return [row["id"] for row in response.json()["items"]]
+
+
+def test_order_list_places_linked_return_immediately_below_original_sale(client, google_jwks):
+    """同日與跨日退貨在歸屬期間的訂單列表中皆緊跟原售貨單下一條；多筆退貨按時間正序，未綁原單退貨與換貨維持自身時間倒序。"""
+    headers, _token = _ready(client, google_jwks, store="門市A")
+    car = _product(client, headers, "SKU-SORT-GROUP", 500)
+    today = _today()
+    old_day = today - timedelta(days=25)
+
+    # 1) 同日：Sale A (10:00)、Sale B (14:00)、Return A1 (16:00)、Return A2 (18:00)、Unlinked Return (19:00)、Exchange (20:00)
+    sale_a = _sale(client, headers, car, 500, qty=3)
+    sale_b = _sale(client, headers, car, 500, qty=2)
+    ret_a1 = _checkout(client, headers, {
+        "items": [_return_line(sale_a)],
+        "payments": [{"type": "cash", "name": "現金退款", "amount": -500}],
+    })
+    ret_a2 = _checkout(client, headers, {
+        "items": [_return_line(sale_a)],
+        "payments": [{"type": "cash", "name": "現金退款", "amount": -500}],
+    })
+    unlinked = _checkout(client, headers, {
+        "items": [{"productId": car, "quantity": -1, "unitPrice": 500, "restock": True}],
+        "payments": [{"type": "cash", "name": "現金退款", "amount": -500}],
+    })
+    exchange = _checkout(client, headers, {
+        "items": [_return_line(sale_a), {"productId": car, "quantity": 1}],
+        "payments": [{"type": "cash", "name": "現金", "amount": 0}],
+    })
+
+    # 明確設定 created_at 以避免同秒撞在一起
+    from datetime import datetime, timezone
+    base_utc = datetime(today.year, today.month, today.day, 2, 0, 0, tzinfo=timezone.utc)
+    _set_order_time(sale_a["id"], today, base_utc)
+    _set_order_time(sale_b["id"], today, base_utc + timedelta(hours=4))
+    _set_order_time(ret_a1["id"], today, base_utc + timedelta(hours=6))
+    _set_order_time(ret_a2["id"], today, base_utc + timedelta(hours=8))
+    _set_order_time(unlinked["id"], today, base_utc + timedelta(hours=9))
+    _set_order_time(exchange["id"], today, base_utc + timedelta(hours=10))
+
+    today_ids = _ordered_ids(client, headers, businessDate=today.isoformat())
+    assert today_ids == [
+        exchange["id"],
+        unlinked["id"],
+        sale_b["id"],
+        sale_a["id"],
+        ret_a1["id"],
+        ret_a2["id"],
+    ]
+
+    # 2) 跨日退貨歸回原單日：Old Sale A (10:00)、Old Sale B (14:00)、今天辦理的 Return for Old A (今天 18:00)
+    old_a = _sale(client, headers, car, 500, qty=1)
+    old_b = _sale(client, headers, car, 500, qty=1)
+    old_utc = datetime(old_day.year, old_day.month, old_day.day, 2, 0, 0, tzinfo=timezone.utc)
+    _set_order_time(old_a["id"], old_day, old_utc)
+    _set_order_time(old_b["id"], old_day, old_utc + timedelta(hours=4))
+
+    cross_ret = _checkout(client, headers, {
+        "items": [_return_line(old_a)],
+        "payments": [{"type": "cash", "name": "現金退款", "amount": -500}],
+    })
+    assert cross_ret["businessDate"] == old_day.isoformat()
+    _set_order_time(cross_ret["id"], old_day, base_utc + timedelta(hours=11))
+
+    old_ids = _ordered_ids(client, headers, businessDate=old_day.isoformat())
+    assert old_ids == [old_b["id"], old_a["id"], cross_ret["id"]]

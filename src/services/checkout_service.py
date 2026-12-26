@@ -237,6 +237,43 @@ def _is_return_order(order_id_col) -> ColumnElement:
     return and_(_has_negative_line(order_id_col), ~_has_positive_line(order_id_col))
 
 
+def _order_list_ordering(cross_period: bool):
+    """訂單列表排序。
+
+    一般列表（cross_period=False）：有綁原單的退貨單緊跟在原售貨單下一條
+    （以原單 created_at 作為錨點倒序，原單在前、退貨單在後，同原單多張退貨依時間正序）；
+    其他單據（銷售、換貨、未綁原單退貨）仍以自身 created_at 倒序。
+    跨期退款列表（cross_period=True）：原單不在清單內，維持依辦理時間 created_at 倒序。
+    """
+    if cross_period:
+        return (CheckoutOrder.created_at.desc(), CheckoutOrder.id.desc())
+    line = aliased(CheckoutOrderItem)
+    original = aliased(CheckoutOrder)
+    original_created_at = (
+        select(func.max(original.created_at))
+        .select_from(line)
+        .join(original, original.id == line.original_order_id)
+        .where(line.order_id == CheckoutOrder.id, line.quantity < 0)
+        .correlate(CheckoutOrder)
+        .scalar_subquery()
+    )
+    linked_return_anchor = case(
+        (_is_return_order(CheckoutOrder.id), original_created_at),
+        else_=None,
+    )
+    anchor_created_at = func.coalesce(linked_return_anchor, CheckoutOrder.created_at)
+    is_linked_return = case(
+        (linked_return_anchor.is_not(None), 1),
+        else_=0,
+    )
+    return (
+        anchor_created_at.desc(),
+        is_linked_return.asc(),
+        CheckoutOrder.created_at.asc(),
+        CheckoutOrder.id.asc(),
+    )
+
+
 def _attributed_store():
     """報表與訂單列表用的歸屬門市。
 
@@ -924,7 +961,7 @@ class CheckoutService:
         total = self.db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
         rows = self.db.scalars(
             stmt.options(*_order_options())
-            .order_by(CheckoutOrder.created_at.desc(), CheckoutOrder.id.desc())
+            .order_by(*_order_list_ordering(cross_period))
             .offset((page - 1) * page_size)
             .limit(page_size)
         ).unique().all()
