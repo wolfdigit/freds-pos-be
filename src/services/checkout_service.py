@@ -241,7 +241,7 @@ def _attributed_store():
     """報表與訂單列表用的歸屬門市。
 
     有綁原單的退貨單算原單門市（一張退貨單的原單都在同一個營業日，萬一分屬多間門市取名稱最小的一間）；
-    未綁原單的退貨、銷售與換貨都算結帳（辦理）門市 branch_id。
+    未綁原單的退貨若有指定 attributed_branch_id 算該門市，否則算辦理門市；銷售與換貨都算結帳（辦理）門市 branch_id。
     """
     line = aliased(CheckoutOrderItem)
     original = aliased(CheckoutOrder)
@@ -255,7 +255,11 @@ def _attributed_store():
     )
     return case(
         (_has_positive_line(CheckoutOrder.id), CheckoutOrder.branch_id),
-        else_=func.coalesce(original_store, CheckoutOrder.branch_id),
+        else_=func.coalesce(
+            CheckoutOrder.attributed_branch_id,
+            original_store,
+            CheckoutOrder.branch_id,
+        ),
     )
 
 
@@ -574,6 +578,7 @@ def _to_order_schema(order: CheckoutOrder) -> CheckoutOrderSchema:
         orderNumber=order.order_number,
         branchId=order.branch_id,
         branchName=order.branch_name,
+        attributedBranchId=order.attributed_branch_id,
         cashierId=order.cashier_id,
         cashierName=order.cashier_name,
         status=OrderStatus(order.status),
@@ -1623,6 +1628,7 @@ class CheckoutService:
         now = utc_now()
         now_taipei = now.astimezone(TAIPEI)
         business_date = self._attributed_business_date(data, drafts, now_taipei.date())
+        attributed_branch_id = self._attributed_branch_id(data, drafts)
         order_id = _new_id("ord")
         self._last_order_id = order_id
         order = CheckoutOrder(
@@ -1632,6 +1638,7 @@ class CheckoutService:
             idempotency_body_hash=body_hash if idempotency_key else None,
             branch_id=branch_id,
             branch_name=branch_name,
+            attributed_branch_id=attributed_branch_id,
             cashier_id=cashier_id,
             cashier_name=cashier_name,
             status=OrderStatus.COMPLETED.value,
@@ -1760,6 +1767,17 @@ class CheckoutService:
         if original_dates:
             return next(iter(original_dates))
         return data.business_date or today
+
+    def _attributed_branch_id(
+        self, data: CreateOrderRequest, drafts: Sequence[_DraftLine]
+    ) -> Optional[str]:
+        """未綁原單的退貨可由店員手動指定歸屬門市；其他單據忽略。"""
+        if not drafts or any(line.quantity > 0 for line in drafts):
+            return None
+        if any(line.original_item is not None for line in drafts):
+            return None
+        raw = (data.attributed_branch_id or "").strip()
+        return raw or None
 
     def _check_payments(self, payments: Sequence[PaymentTender], total_amount: int) -> None:
         paid = sum(payment.amount for payment in payments)

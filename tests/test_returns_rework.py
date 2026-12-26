@@ -439,3 +439,73 @@ def _sum_month(client, headers, year: int, month: int) -> dict:
         for key in SUM_KEYS:
             totals[key] += body[key]
     return totals
+
+
+def test_unlinked_return_manual_attributed_branch(client, google_jwks):
+    """未綁原單退貨手動選歸屬門市：主報表與一般清單歸到歸屬門市，跨期退款歸到辦理門市。"""
+    headers, _token = _ready(client, google_jwks, store="門市A")
+    _add_store("門市B")
+    car = _product(client, headers, "SKU-ATTR-STORE", 600)
+    past = _today() - timedelta(days=3)
+
+    refund = _checkout(client, headers, {
+        "businessDate": past.isoformat(),
+        "attributedBranchId": "門市B",
+        "items": [{"productId": car, "quantity": -1, "unitPrice": 600, "restock": True}],
+        "payments": [{"type": "cash", "name": "現金退款", "amount": -600}],
+    })
+    assert refund["kind"] == "return"
+    assert refund["branchId"] == "門市A"
+    assert refund["attributedBranchId"] == "門市B"
+    assert refund["businessDate"] == past.isoformat()
+
+    # 主報表與一般訂單清單：歸屬在門市B（past 日）
+    past_b = _daily(client, headers, past, storeName="門市B")
+    assert past_b["totalReturnOrdersCount"] == 1
+    assert past_b["totalRefundAmount"] == 600
+    assert refund["id"] in _ids(client, headers, businessDate=past.isoformat(), storeName="門市B")
+
+    past_a = _daily(client, headers, past, storeName="門市A")
+    assert past_a["totalReturnOrdersCount"] == 0
+    assert refund["id"] not in _ids(client, headers, businessDate=past.isoformat(), storeName="門市A")
+
+    # 跨日退款區塊與 crossPeriod=true 清單：歸屬在實際辦理門市（門市A，今天）
+    today_a = _daily(client, headers, _today(), storeName="門市A")
+    assert today_a["crossPeriodRefunds"]["count"] == 1
+    assert today_a["crossPeriodRefunds"]["refundAmount"] == 600
+    assert refund["id"] in _ids(
+        client, headers, processedDate=_today().isoformat(), crossPeriod="true", storeName="門市A"
+    )
+
+    today_b = _daily(client, headers, _today(), storeName="門市B")
+    assert today_b["crossPeriodRefunds"]["count"] == 0
+    assert refund["id"] not in _ids(
+        client, headers, processedDate=_today().isoformat(), crossPeriod="true", storeName="門市B"
+    )
+
+
+def test_attributed_branch_ignored_for_linked_return_sale_and_exchange(client, google_jwks):
+    """銷售、換貨與有綁原單的退貨皆忽略 attributedBranchId。"""
+    headers, _token = _ready(client, google_jwks, store="門市A")
+    car = _product(client, headers, "SKU-ATTR-IGNORE", 500)
+
+    sale = _checkout(client, headers, {
+        "attributedBranchId": "門市B",
+        "items": [{"productId": car, "quantity": 2}],
+        "payments": [{"type": "cash", "name": "現金", "amount": 1000}],
+    })
+    assert sale["attributedBranchId"] is None
+
+    linked_refund = _checkout(client, headers, {
+        "attributedBranchId": "門市B",
+        "items": [_return_line(sale)],
+        "payments": [{"type": "cash", "name": "現金退款", "amount": -500}],
+    })
+    assert linked_refund["attributedBranchId"] is None
+
+    exchange = _checkout(client, headers, {
+        "attributedBranchId": "門市B",
+        "items": [_return_line(sale), {"productId": car, "quantity": 1}],
+        "payments": [{"type": "cash", "name": "現金", "amount": 0}],
+    })
+    assert exchange["attributedBranchId"] is None

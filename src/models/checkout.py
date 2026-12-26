@@ -35,6 +35,9 @@ class CheckoutOrder(Base):
     idempotency_body_hash: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     branch_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
     branch_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    attributed_branch_id: Mapped[Optional[str]] = mapped_column(
+        String(128), nullable=True, index=True
+    )
     cashier_id: Mapped[str] = mapped_column(String(64), nullable=False)
     cashier_name: Mapped[str] = mapped_column(String(128), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False, index=True)

@@ -111,6 +111,7 @@ class CheckoutOrder(BaseModel):
     order_number: str = Field(..., alias="orderNumber")
     branch_id: str = Field(..., alias="branchId")
     branch_name: str = Field(..., alias="branchName")
+    attributed_branch_id: Optional[str] = Field(None, alias="attributedBranchId")
     cashier_id: str = Field(..., alias="cashierId")
     cashier_name: str = Field(..., alias="cashierName")
     status: OrderStatus
@@ -185,6 +186,9 @@ class CreateOrderRequest(BaseModel):
     # 未綁原單的退貨（整張只有負數量列）由店員填的歸屬營業日，不填 = 今天（台北）。
     # 有綁原單的退貨一律用原單的營業日；銷售與換貨一律是今天，這兩種情況會忽略此欄位。
     business_date: Optional[date] = Field(None, alias="businessDate")
+    # 未綁原單的退貨（整張只有負數量列）由店員手動選的歸屬門市，不填 = 辦理門市。
+    # 有綁原單的退貨一律用原單門市；銷售與換貨一律是辦理門市，這兩種情況會忽略此欄位。
+    attributed_branch_id: Optional[str] = Field(None, alias="attributedBranchId")
 
 
 class UpdatePaymentLine(BaseModel):
