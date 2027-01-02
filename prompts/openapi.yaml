@@ -1238,13 +1238,17 @@ paths:
       tags: [customers]
       operationId: searchCustomers
       summary: Search customers
-      description: Maps to `ICustomerService.searchCustomers`. Empty query returns all with pagination.
+      description: |
+        Maps to `ICustomerService.searchCustomers`. Empty query returns all with pagination.
+        Phone matching uses the stored normalized key: fullwidth digits/symbols become halfwidth,
+        spaces/hyphens/parentheses are stripped, `+886` / `+886(0)` become a local `0…` number,
+        and other country codes keep the leading `+`. The response `phone` is the trimmed display value.
       parameters:
         - name: keyword
           in: query
           schema:
             type: string
-          description: Phone, name, or email for fuzzy matching
+          description: Name or email substring, or phone matched against the normalized phone key
         - name: vipTier
           in: query
           schema:
@@ -1278,7 +1282,14 @@ paths:
       tags: [customers]
       operationId: createCustomer
       summary: Create customer
-      description: Maps to `ICustomerService.createCustomer`. Server assigns `id` and `createdAt`.
+      description: |
+        Maps to `ICustomerService.createCustomer`. Server assigns `id` and `createdAt`.
+        `phone` is required. The stored `phone` is the trimmed input and stays UNIQUE.
+        Duplicate trimmed `phone` returns `409` `CUSTOMER_PHONE_DUPLICATE` with `exactMatch: true`
+        and cannot be overridden. A different display form that normalizes to an existing
+        `phone_normalized` returns `409` with `exactMatch: false`; retry with
+        `confirmDuplicatePhone: true` to create. Illegal characters return `422`
+        `CUSTOMER_PHONE_INVALID`.
       requestBody:
         required: true
         content:
@@ -1292,6 +1303,40 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Customer'
+        '409':
+          description: Duplicate display phone, or duplicate normalized phone without confirmation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CustomerPhoneDuplicateError'
+              examples:
+                exactMatch:
+                  value:
+                    code: CUSTOMER_PHONE_DUPLICATE
+                    message: 手機號碼已存在
+                    exactMatch: true
+                    existingCustomers:
+                      - id: cust-aaa
+                        name: 甲
+                        phone: '0912333444'
+                normalizedMatch:
+                  value:
+                    code: CUSTOMER_PHONE_DUPLICATE
+                    message: 手機號碼已存在
+                    exactMatch: false
+                    existingCustomers:
+                      - id: cust-bbb
+                        name: 甲
+                        phone: 0912-333-444
+        '422':
+          description: Invalid phone characters, missing phone, or other request validation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BusinessError'
+              example:
+                code: CUSTOMER_PHONE_INVALID
+                message: 電話格式不正確
 
   /customers/export:
     get:
@@ -1299,7 +1344,7 @@ paths:
       operationId: exportCustomers
       summary: Export the member list as CSV
       description: |
-        Same filters as `GET /customers` (`page` / `pageSize` ignored). UTF-8 CSV with BOM.
+        Same filters as `GET /customers` (`page` / `pageSize` ignored), including normalized phone matching. UTF-8 CSV with BOM.
         Filename prefix `會員清單`.
         Header: 姓名, 電話, 信箱, 會員等級, 累積消費, 備註, 建檔時間, 建檔人員, 更新時間, 更新人員, 訂單數, 退貨單數, 最近消費時間, 最後消費門市.
         Members have no points balance, so there is no 點數 column. 累積消費 is `totalSpent`.
@@ -1342,7 +1387,11 @@ paths:
       tags: [customers]
       operationId: updateCustomer
       summary: Update customer information
-      description: Maps to `ICustomerService.updateCustomer`.
+      description: |
+        Maps to `ICustomerService.updateCustomer`.
+        When `phone` is sent, it cannot be cleared. Display `phone` stays UNIQUE.
+        Duplicate rules match create: `exactMatch: true` cannot be overridden;
+        normalized-only duplicates need `confirmDuplicatePhone: true`.
       parameters:
         - $ref: '#/components/parameters/CustomerId'
       requestBody:
@@ -1360,6 +1409,29 @@ paths:
                 $ref: '#/components/schemas/Customer'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          description: Duplicate display phone, or duplicate normalized phone without confirmation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CustomerPhoneDuplicateError'
+              example:
+                code: CUSTOMER_PHONE_DUPLICATE
+                message: 手機號碼已存在
+                exactMatch: false
+                existingCustomers:
+                  - id: cust-bbb
+                    name: 甲
+                    phone: 0912-333-444
+        '422':
+          description: Invalid or cleared phone, or other request validation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BusinessError'
+              example:
+                code: CUSTOMER_PHONE_INVALID
+                message: 電話不可清空
     delete:
       tags: [customers]
       operationId: deleteCustomer
@@ -1951,6 +2023,7 @@ components:
         - STORAGE_CORRUPTED
         - CUSTOMER_NOT_FOUND
         - CUSTOMER_PHONE_DUPLICATE
+        - CUSTOMER_PHONE_INVALID
         - CUSTOMER_EMAIL_DUPLICATE
         - INVALID_RETURN_CUSTOMER
         - INVALID_PAYMENT
@@ -2893,7 +2966,7 @@ components:
           description: Customer_Name (客戶姓名/名稱)
         phone:
           type: string
-          description: Phone (電話/手機)
+          description: Trimmed display phone as stored. UNIQUE. Search and normalized-duplicate checks use a separate internal key that is not returned.
         email:
           type: string
           format: email
@@ -2934,6 +3007,7 @@ components:
           type: string
         phone:
           type: string
+          description: Required. Stored trimmed. Allowed characters are digits, a leading `+`, spaces, hyphens, and parentheses (fullwidth forms accepted).
         email:
           type: string
           format: email
@@ -2941,6 +3015,11 @@ components:
           $ref: '#/components/schemas/VipTier'
         note:
           type: string
+        confirmDuplicatePhone:
+          type: boolean
+          description: |
+            Optional. When true, a normalized-only duplicate (`exactMatch: false`) is allowed.
+            An exact display-phone match (`exactMatch: true`) is still rejected.
 
     UpdateCustomerRequest:
       type: object
@@ -2949,6 +3028,7 @@ components:
           type: string
         phone:
           type: string
+          description: When sent, cannot be blank. Same validation and uniqueness rules as create.
         email:
           type: string
           format: email
@@ -2956,6 +3036,11 @@ components:
           $ref: '#/components/schemas/VipTier'
         note:
           type: string
+        confirmDuplicatePhone:
+          type: boolean
+          description: |
+            Optional. When true, a normalized-only duplicate (`exactMatch: false`) is allowed.
+            An exact display-phone match (`exactMatch: true`) is still rejected.
 
     CustomerSearchResponse:
       type: object
@@ -2974,6 +3059,35 @@ components:
         total:
           type: integer
           example: 42
+
+    ExistingCustomerBrief:
+      type: object
+      required: [id, name, phone]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        phone:
+          type: string
+          description: Stored display phone of the existing member
+
+    CustomerPhoneDuplicateError:
+      type: object
+      required: [code, message, exactMatch, existingCustomers]
+      properties:
+        code:
+          type: string
+          enum: [CUSTOMER_PHONE_DUPLICATE]
+        message:
+          type: string
+        exactMatch:
+          type: boolean
+          description: true when another member already has the same trimmed display phone. This case cannot be confirmed.
+        existingCustomers:
+          type: array
+          items:
+            $ref: '#/components/schemas/ExistingCustomerBrief'
 
     AuthUser:
       type: object
