@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-import re
 import uuid
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Any, Optional
 
 from sqlalchemy import Select, and_, func, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -18,8 +18,9 @@ from src.schemas.customer import (
     Customer as CustomerSchema,
     CustomerSearchResponse,
     UpdateCustomerRequest,
-    VipTier, 
+    VipTier,
 )
+from src.services.phone import normalize_phone, trim_display_phone, validate_phone_format
 
 # 會員等級對應的顯示名稱（與前端 getVipTierName 相同）。
 VIP_TIER_NAME_MAP = {
@@ -27,18 +28,6 @@ VIP_TIER_NAME_MAP = {
     VipTier.WATCH: "待觀察",
     VipTier.BLOCKED: "封鎖",
 }
-
-_PHONE_STRIP = re.compile(r"[\s\-()]")
-
-
-# 將手機號碼轉成儲存／比對用的正規形式。
-# 去頭尾空白後再去掉空白、連字號、括號；不轉換國碼。
-# 空字串或只剩分隔符時回傳 None（存 SQL NULL）。
-def canonicalize_phone(value: Optional[str]) -> Optional[str]:
-    if value is None:
-        return None
-    canonical = _PHONE_STRIP.sub("", value.strip())
-    return canonical or None
 
 
 # LIKE 子字串比對：跳脫 % / _ / \，行為對齊 Python `in`。
@@ -83,12 +72,29 @@ def _to_customer_schema(customer: Customer) -> CustomerSchema:
     )
 
 
+def _customer_summaries(customers: list[Customer]) -> list[dict[str, Any]]:
+    return [{"id": c.id, "name": c.name, "phone": c.phone} for c in customers]
+
+
 # 正規化寫入用電子信箱：None / 空白 → None；其餘 trim + lowercase。
 def _normalize_email(value: object) -> Optional[str]:
     if value is None:
         return None
     email = str(value).strip().lower()
     return email or None
+
+
+def _prepare_phone_fields(raw_phone: str) -> tuple[str, str]:
+    validate_phone_format(raw_phone)
+    display = trim_display_phone(raw_phone)
+    normalized = normalize_phone(display)
+    if not normalized:
+        raise BusinessException(
+            status_code=422,
+            code=BusinessErrorCode.CUSTOMER_PHONE_INVALID,
+            message="電話為必填",
+        )
+    return display, normalized
 
 
 class CustomerService:
@@ -107,20 +113,67 @@ class CustomerService:
             )
         return customer
 
-    # 確認正規化後的非空手機號碼未被其他會員使用；重複則拋 409。
-    def _ensure_phone_unique(
-        self, phone: str, exclude_id: Optional[str] = None
-    ) -> None:
-        stmt = select(Customer.id).where(Customer.phone == phone)
+    def _find_by_display_phone(
+        self, phone: str, *, exclude_id: Optional[str] = None
+    ) -> list[Customer]:
+        stmt = select(Customer).where(Customer.phone == phone)
         if exclude_id is not None:
             stmt = stmt.where(Customer.id != exclude_id)
-        existing = self.db.scalar(stmt)
-        if existing is not None:
-            raise BusinessException(
-                status_code=409,
-                code=BusinessErrorCode.CUSTOMER_PHONE_DUPLICATE,
-                message="手機號碼已存在",
-            )
+        return list(self.db.scalars(stmt).all())
+
+    def _find_by_normalized_phone(
+        self, phone_normalized: str, *, exclude_id: Optional[str] = None
+    ) -> list[Customer]:
+        stmt = select(Customer).where(Customer.phone_normalized == phone_normalized)
+        if exclude_id is not None:
+            stmt = stmt.where(Customer.id != exclude_id)
+        return list(self.db.scalars(stmt).all())
+
+    def _raise_phone_duplicate(
+        self,
+        *,
+        exact_match: bool,
+        matches: list[Customer],
+    ) -> None:
+        raise BusinessException(
+            status_code=409,
+            code=BusinessErrorCode.CUSTOMER_PHONE_DUPLICATE,
+            message="手機號碼已存在",
+            exact_match=exact_match,
+            existing_customers=_customer_summaries(matches),
+        )
+
+    def _ensure_phone_allowed(
+        self,
+        display_phone: str,
+        phone_normalized: str,
+        *,
+        exclude_id: Optional[str] = None,
+        confirm_duplicate_phone: bool = False,
+    ) -> None:
+        exact = self._find_by_display_phone(display_phone, exclude_id=exclude_id)
+        if exact:
+            self._raise_phone_duplicate(exact_match=True, matches=exact)
+
+        if confirm_duplicate_phone:
+            return
+
+        normalized_matches = self._find_by_normalized_phone(
+            phone_normalized, exclude_id=exclude_id
+        )
+        if normalized_matches:
+            self._raise_phone_duplicate(exact_match=False, matches=normalized_matches)
+
+    def _commit_customer_or_duplicate(self, customer: Customer, display_phone: str) -> None:
+        self.db.add(customer)
+        try:
+            self.db.commit()
+        except IntegrityError:
+            self.db.rollback()
+            matches = self._find_by_display_phone(display_phone)
+            if not matches:
+                raise
+            self._raise_phone_duplicate(exact_match=True, matches=matches)
 
     # 確認小寫電子信箱未被其他會員使用；重複則拋 409。
     def _ensure_email_unique(
@@ -154,29 +207,27 @@ class CustomerService:
 
         name_match = _contains_like(func.lower(Customer.name), trimmed.lower())
 
-        phone_parts = [_contains_like(Customer.phone, trimmed)]
-        canonical = canonicalize_phone(trimmed)
-        if canonical:
-            phone_parts.append(_contains_like(Customer.phone, canonical))
-        phone_match = and_(Customer.phone.is_not(None), or_(*phone_parts))
+        normalized_query = normalize_phone(trimmed)
+        clauses: list[ColumnElement] = [name_match]
+        if normalized_query:
+            clauses.append(_contains_like(Customer.phone_normalized, normalized_query))
 
         email_match = and_(
             Customer.email.is_not(None),
             _contains_like(func.lower(Customer.email), trimmed.lower()),
         )
-        return stmt.where(or_(name_match, phone_match, email_match))
+        clauses.append(email_match)
+        return stmt.where(or_(*clauses))
 
     # 新增會員：電話必填。缺 vipTier 則 normal（普通）。email 可省略。
     def create(self, data: CreateCustomerRequest, *, actor_name: Optional[str] = None) -> CustomerSchema:
-        phone = canonicalize_phone(data.phone)
+        display_phone, phone_normalized = _prepare_phone_fields(data.phone)
+        self._ensure_phone_allowed(
+            display_phone,
+            phone_normalized,
+            confirm_duplicate_phone=bool(data.confirm_duplicate_phone),
+        )
         email = _normalize_email(data.email)
-        if not phone:
-            raise BusinessException(
-                status_code=422,
-                code=BusinessErrorCode.CUSTOMER_PHONE_DUPLICATE,
-                message="電話為必填",
-            )
-        self._ensure_phone_unique(phone)
         if email is not None:
             self._ensure_email_unique(email)
 
@@ -188,7 +239,8 @@ class CustomerService:
         customer = Customer(
             id=_new_customer_id(),
             name=data.name.strip(),
-            phone=phone,
+            phone=display_phone,
+            phone_normalized=phone_normalized,
             email=email,
             vip_tier=vip_tier,
             total_spent=0,
@@ -198,8 +250,7 @@ class CustomerService:
             created_by=actor,
             updated_by=actor,
         )
-        self.db.add(customer)
-        self.db.commit()
+        self._commit_customer_or_duplicate(customer, display_phone)
         return _to_customer_schema(self._get_by_id_or_raise(customer.id))
 
     # 依主鍵取得單一會員的 API 資料；找不到則 404。
@@ -217,19 +268,26 @@ class CustomerService:
     ) -> CustomerSchema:
         customer = self._get_by_id_or_raise(customer_id)
         updates = data.model_dump(exclude_unset=True)
+        confirm_duplicate = bool(updates.pop("confirm_duplicate_phone", False))
 
         if "phone" in updates:
-            new_phone = canonicalize_phone(updates["phone"])
-            if not new_phone:
+            raw = updates["phone"]
+            if raw is None or (isinstance(raw, str) and not raw.strip()):
                 raise BusinessException(
                     status_code=422,
-                    code=BusinessErrorCode.CUSTOMER_PHONE_DUPLICATE,
+                    code=BusinessErrorCode.CUSTOMER_PHONE_INVALID,
                     message="電話不可清空",
                 )
-            if new_phone != customer.phone:
-                if new_phone is not None:
-                    self._ensure_phone_unique(new_phone, exclude_id=customer.id)
-                customer.phone = new_phone
+            display_phone, phone_normalized = _prepare_phone_fields(str(raw))
+            if display_phone != customer.phone:
+                self._ensure_phone_allowed(
+                    display_phone,
+                    phone_normalized,
+                    exclude_id=customer.id,
+                    confirm_duplicate_phone=confirm_duplicate,
+                )
+                customer.phone = display_phone
+                customer.phone_normalized = phone_normalized
 
         if "email" in updates:
             new_email = _normalize_email(updates["email"])
@@ -248,8 +306,16 @@ class CustomerService:
 
         customer.updated_at = datetime.now(timezone.utc)
         customer.updated_by = (actor_name or "").strip() or None
-        self.db.add(customer)
-        self.db.commit()
+        display_for_integrity = customer.phone
+        try:
+            self.db.add(customer)
+            self.db.commit()
+        except IntegrityError:
+            self.db.rollback()
+            matches = self._find_by_display_phone(display_for_integrity)
+            if not matches:
+                raise
+            self._raise_phone_duplicate(exact_match=True, matches=matches)
         return _to_customer_schema(self._get_by_id_or_raise(customer_id))
 
     # 硬刪除會員列。先把訂單的 customer_id 清空（與外鍵 ON DELETE SET NULL 相同），

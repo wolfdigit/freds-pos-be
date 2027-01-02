@@ -49,10 +49,15 @@ app = FastAPI(
 async def business_exception_handler(
     _request: Request, exc: BusinessException
 ) -> JSONResponse:
-    return JSONResponse(
-        status_code=exc.status_code,
-        content={"code": exc.code.value if hasattr(exc.code, "value") else exc.code, "message": exc.message},
-    )
+    content: dict = {
+        "code": exc.code.value if hasattr(exc.code, "value") else exc.code,
+        "message": exc.message,
+    }
+    if exc.exact_match is not None:
+        content["exactMatch"] = exc.exact_match
+    if exc.existing_customers is not None:
+        content["existingCustomers"] = exc.existing_customers
+    return JSONResponse(status_code=exc.status_code, content=content)
 
 
 def _internal_error_response(request: Request, exc: Exception) -> JSONResponse:

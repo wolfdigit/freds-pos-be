@@ -103,7 +103,7 @@ from src.core.timeutil import TAIPEI  # noqa: E402
 from src.models.customer import Customer  # noqa: E402
 from src.models.location import InventoryLocation  # noqa: E402
 from src.models.product import Product, ProductInventory  # noqa: E402
-from src.services.customer_service import canonicalize_phone  # noqa: E402
+from src.services.phone import normalize_phone, trim_display_phone  # noqa: E402
 from src.services.inventory_service import _write_movement  # noqa: E402
 from src.services.product_service import normalize_sku  # noqa: E402
 from src.services.store_product_import_service import _int, _text  # noqa: E402
@@ -460,7 +460,8 @@ def _fix_phone(raw: object) -> Tuple[Optional[str], Optional[str]]:
         if digits and len(digits) == 9 and digits.startswith("9"):
             return "0" + digits, "手機在 Excel 是數字格式，已補回開頭的 0"
         return digits, None
-    return canonicalize_phone(str(raw)), None
+    text = str(raw).strip()
+    return (trim_display_phone(text) if text else None), None
 
 
 def _read_customers(sheet, customer_note: bool) -> List[CustomerRow]:
@@ -767,20 +768,25 @@ def _is_placeholder_phone(phone: Optional[str]) -> bool:
 
 
 def _plan_customers(db: Session, plan: Plan) -> None:
-    phones = sorted({r.phone for r in plan.customers if r.phone})  # type: ignore[type-var]
+    def _row_normalized(phone: Optional[str]) -> str:
+        return normalize_phone(phone or "") if phone else ""
+
+    normalized_keys = sorted(
+        {_row_normalized(r.phone) for r in plan.customers if r.phone}  # type: ignore[type-var]
+    )
     emails = sorted({r.email for r in plan.customers if r.email})  # type: ignore[type-var]
-    by_phone: Dict[str, Customer] = {}
+    by_normalized: Dict[str, Customer] = {}
     by_email: Dict[str, Customer] = {}
-    for chunk in _chunks(phones):
-        for c in db.scalars(select(Customer).where(Customer.phone.in_(list(chunk)))).all():
-            by_phone[c.phone] = c
+    for chunk in _chunks(normalized_keys):
+        for c in db.scalars(select(Customer).where(Customer.phone_normalized.in_(list(chunk)))).all():
+            by_normalized[c.phone_normalized] = c
     for chunk in _chunks(emails):
         for c in db.scalars(select(Customer).where(Customer.email.in_(list(chunk)))).all():
             if c.email:
                 by_email[c.email] = c
     # 沒有手機的會員：之前匯入時填的假號 0000NNNN，重跑時用「姓名完全相同」對回去。
     placeholder_by_name: Dict[str, List[Customer]] = defaultdict(list)
-    used_phones = set(phones)
+    used_phones = {r.phone for r in plan.customers if r.phone}  # type: ignore[type-var]
     for c in db.scalars(select(Customer).where(Customer.phone.like("0000____"))).all():
         used_phones.add(c.phone)
         if _is_placeholder_phone(c.phone):
@@ -809,11 +815,11 @@ def _plan_customers(db: Session, plan: Plan) -> None:
             if matches:
                 r.phone = matches[0].phone
                 r.warnings.append(f"手機空白，沿用既有假號 {r.phone}")
-                by_phone[r.phone] = matches[0]
+                by_normalized[_row_normalized(r.phone)] = matches[0]
             else:
                 r.phone = _next_placeholder()
                 r.warnings.append(f"手機空白，已填入假號 {r.phone}")
-        c = by_phone.get(r.phone or "")
+        c = by_normalized.get(_row_normalized(r.phone)) if r.phone else None
         owner = by_email.get(r.email or "") if r.email else None
         if owner is not None and (c is None or owner.id != c.id):
             r.errors.append("email 已被資料庫裡另一位會員使用")
@@ -899,6 +905,7 @@ def apply_plan(db: Session, plan: Plan, *, operator: str, file_name: str) -> Dic
                         id=f"cust-{uuid.uuid4().hex}",
                         name=r.name,
                         phone=r.phone,
+                        phone_normalized=normalize_phone(r.phone or ""),
                         email=r.email,
                         vip_tier="normal",
                         total_spent=0,

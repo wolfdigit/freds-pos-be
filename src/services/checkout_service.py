@@ -47,7 +47,7 @@ from src.schemas.checkout import (
 )
 from src.schemas.common import BusinessErrorCode
 from src.services.auth_service import AuthService, Principal
-from src.services.customer_service import canonicalize_phone
+from src.services.phone import normalize_phone
 from src.services.inventory_service import apply_checkout_stock, lock_checkout_store
 from src.services.product_service import normalize_sku
 
@@ -878,14 +878,20 @@ class CheckoutService:
             stmt = stmt.where(CheckoutOrder.total_amount <= max_amount)
         trimmed = (keyword or "").strip()
         if trimmed:
-            phone = canonicalize_phone(trimmed)
+            normalized_phone = normalize_phone(trimmed)
             clauses = [
                 _contains_like(CheckoutOrder.order_number, trimmed),
                 _contains_like(CheckoutOrder.customer_name, trimmed),
                 _contains_like(CheckoutOrder.customer_phone, trimmed),
             ]
-            if phone and phone != trimmed:
-                clauses.append(_contains_like(CheckoutOrder.customer_phone, phone))
+            if normalized_phone:
+                customer_ids = self.db.scalars(
+                    select(Customer.id).where(
+                        _contains_like(Customer.phone_normalized, normalized_phone)
+                    )
+                ).all()
+                if customer_ids:
+                    clauses.append(CheckoutOrder.customer_id.in_(customer_ids))
             stmt = stmt.where(or_(*clauses))
         product_text = (product_keyword or "").strip()
         if product_text:
