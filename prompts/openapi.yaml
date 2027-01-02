@@ -855,7 +855,11 @@ paths:
           in: query
           schema:
             type: string
-          description: Search by customer phone, name, or order number
+          description: |
+            Search by order number, customer name, or the phone snapshot stored on the order.
+            Phone matching uses the normalized snapshot (`customer_phone_normalized`):
+            fullwidth to halfwidth, strip Unicode whitespace/hyphens/parentheses,
+            `+886` / `+886(0)` to a local `0…` number. Does not look up the live member phone.
         - name: startDate
           in: query
           schema:
@@ -2984,12 +2988,15 @@ components:
     CustomerPhone:
       type: string
       description: |
-        Customer phone after trim. Allowed characters: digits, a leading `+`, spaces, `-`,
-        and parentheses `()` / `（）`. Letters and other symbols are rejected.
+        Customer phone after trim. Convert fullwidth digits and `＋－（）` / ideographic
+        space to halfwidth first, then validate. Allowed characters: ASCII digits, a
+        leading `+`, any Unicode whitespace (including NBSP, treated like a space),
+        `-`, and parentheses `()`. Letters and other symbols are rejected.
         At most one `+`, and it must be the first character.
         Duplicate checks compare both the raw trimmed string (`exactMatch: true`) and a
-        normalized key: strip spaces, hyphens, and parentheses; convert `+886…` / `+886(0)…`
-        to a leading `0`. Other country codes keep `+` and the country code.
+        normalized key: strip Unicode whitespace, hyphens, and parentheses; convert
+        `+886…` / `+886(0)…` to a leading `0`. Other country codes keep `+` and the
+        country code.
       examples:
         - '0912345678'
         - '0912-345-678'

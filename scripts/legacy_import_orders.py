@@ -23,6 +23,7 @@ from src.models.customer import Customer
 from src.models.product import Product
 from src.models.system import StoreBranch
 from src.services.checkout_service import POINTS_DISCOUNT_AMOUNT, payment_name
+from src.services.phone import normalize_phone_or_none
 from src.services.product_service import normalize_sku
 from src.services.store_product_import_service import _int, _text
 
@@ -526,6 +527,9 @@ def apply_orders(
                 customer_id=customer.id if customer else None,
                 customer_name=customer.name if customer else g.customer_name,
                 customer_phone=customer.phone if customer else None,
+                customer_phone_normalized=(
+                    normalize_phone_or_none(customer.phone) if customer else None
+                ),
                 items_subtotal=g.items_subtotal,
                 discount_amount=g.discount_amount,
                 shipping_fee=g.shipping_fee,

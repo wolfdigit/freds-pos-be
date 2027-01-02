@@ -47,7 +47,7 @@ from src.schemas.checkout import (
 )
 from src.schemas.common import BusinessErrorCode
 from src.services.auth_service import AuthService, Principal
-from src.services.phone import normalize_phone
+from src.services.phone import normalize_phone, normalize_phone_or_none
 from src.services.inventory_service import apply_checkout_stock, lock_checkout_store
 from src.services.product_service import normalize_sku
 
@@ -882,16 +882,16 @@ class CheckoutService:
             clauses = [
                 _contains_like(CheckoutOrder.order_number, trimmed),
                 _contains_like(CheckoutOrder.customer_name, trimmed),
-                _contains_like(CheckoutOrder.customer_phone, trimmed),
             ]
             if normalized_phone:
-                customer_ids = self.db.scalars(
-                    select(Customer.id).where(
-                        _contains_like(Customer.phone_normalized, normalized_phone)
+                clauses.append(
+                    and_(
+                        CheckoutOrder.customer_phone_normalized.is_not(None),
+                        _contains_like(
+                            CheckoutOrder.customer_phone_normalized, normalized_phone
+                        ),
                     )
-                ).all()
-                if customer_ids:
-                    clauses.append(CheckoutOrder.customer_id.in_(customer_ids))
+                )
             stmt = stmt.where(or_(*clauses))
         product_text = (product_keyword or "").strip()
         if product_text:
@@ -1692,6 +1692,9 @@ class CheckoutService:
             customer_id=customer.id if customer is not None else None,
             customer_name=customer.name if customer is not None else None,
             customer_phone=customer.phone if customer is not None else None,
+            customer_phone_normalized=(
+                normalize_phone_or_none(customer.phone) if customer is not None else None
+            ),
             items_subtotal=items_subtotal,
             discount_amount=discount_amount,
             shipping_fee=data.shipping_fee,

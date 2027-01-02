@@ -37,6 +37,16 @@ def test_normalize_phone(raw, expected):
     assert normalize_phone(raw) == expected
 
 
+def test_validate_phone_accepts_fullwidth_and_nbsp():
+    validate_phone_format("０９１２３３３４４４")
+    validate_phone_format("＋886 912333444")
+    validate_phone_format("0912\u00a0333\u00a0444")
+    validate_phone_format("（02）1234－5678")
+    assert normalize_phone("０９１２－３３３－４４４") == "0912333444"
+    assert normalize_phone("＋886（０）９１２３３３４４４") == "0912333444"
+    assert normalize_phone("0912\u00a0333444") == "0912333444"
+
+
 def test_validate_phone_rejects_letters():
     from src.core.exceptions import BusinessException
     from src.schemas.common import BusinessErrorCode
@@ -70,6 +80,42 @@ def test_create_stores_display_phone(client, google_jwks):
         assert row is not None
         assert row.phone == "0912-111-222"
         assert row.phone_normalized == "0912111222"
+    finally:
+        db.close()
+
+
+def test_create_accepts_fullwidth_and_nbsp_phone(client, google_jwks):
+    headers = _staff_headers(client, google_jwks)
+    fullwidth = client.post(
+        "/api/v1/customers",
+        json={"name": "全形", "phone": "０９１２－８８８－００１"},
+        headers=headers,
+    )
+    assert fullwidth.status_code == 201, fullwidth.text
+    nbsp = client.post(
+        "/api/v1/customers",
+        json={"name": "不斷行空白", "phone": "0912\u00a0888\u00a0002"},
+        headers=headers,
+    )
+    assert nbsp.status_code == 201, nbsp.text
+    plus = client.post(
+        "/api/v1/customers",
+        json={"name": "全形加號", "phone": "＋886912888003"},
+        headers=headers,
+    )
+    assert plus.status_code == 201, plus.text
+
+    db = SessionFactory()
+    try:
+        row = db.get(Customer, fullwidth.json()["id"])
+        assert row is not None
+        assert row.phone_normalized == "0912888001"
+        nbsp_row = db.get(Customer, nbsp.json()["id"])
+        assert nbsp_row is not None
+        assert nbsp_row.phone_normalized == "0912888002"
+        plus_row = db.get(Customer, plus.json()["id"])
+        assert plus_row is not None
+        assert plus_row.phone_normalized == "0912888003"
     finally:
         db.close()
 

@@ -185,3 +185,57 @@ def test_store_name_filters_orders_by_checkout_store(client, google_jwks):
     missing = client.get(URL, params={"storeName": "不存在的門市"}, headers=headers)
     assert missing.status_code == 404
     assert missing.json()["code"] == "STORE_NOT_FOUND"
+
+
+def _member(client, headers, name, phone):
+    response = client.post(
+        "/api/v1/customers",
+        json={"name": name, "phone": phone},
+        headers=headers,
+    )
+    assert response.status_code == 201, response.text
+    return response.json()["id"]
+
+
+def _sell_to(client, headers, product_id, customer_id, amount):
+    response = client.post(
+        URL,
+        json={
+            "customerId": customer_id,
+            "items": [{"productId": product_id, "quantity": 1}],
+            "shippingFee": 0,
+            "payments": [{"type": "cash", "name": "現金", "amount": amount}],
+        },
+        headers=headers,
+    )
+    assert response.status_code == 201, response.text
+    return response.json()["order"]
+
+
+def test_order_keyword_finds_deleted_customer_by_snapshot_phone(client, google_jwks):
+    headers = _ready(client, google_jwks)
+    car = _product(client, headers, "SKU-PHONE-DEL", "4710000000101", "電話刪除車", 100)
+    customer_id = _member(client, headers, "將刪會員", "0912555001")
+    order = _sell_to(client, headers, car, customer_id, 100)
+
+    deleted = client.delete(f"/api/v1/customers/{customer_id}", headers=headers)
+    assert deleted.status_code == 204, deleted.text
+
+    found = _search(client, headers, keyword="0912555001")
+    assert _numbers(found) == [order["orderNumber"]]
+    assert found["items"][0]["customerId"] is None
+    assert found["items"][0]["customerPhone"] == "0912555001"
+
+
+def test_order_keyword_matches_normalized_snapshot_phone(client, google_jwks):
+    headers = _ready(client, google_jwks)
+    car = _product(client, headers, "SKU-PHONE-FMT", "4710000000102", "電話格式車", 100)
+    dashed_id = _member(client, headers, "虛線電話", "0912-555-002")
+    plus_id = _member(client, headers, "國碼電話", "+886912555003")
+    dashed = _sell_to(client, headers, car, dashed_id, 100)
+    plus = _sell_to(client, headers, car, plus_id, 100)
+
+    assert dashed["customerPhone"] == "0912-555-002"
+    assert plus["customerPhone"] == "+886912555003"
+    assert _numbers(_search(client, headers, keyword="0912555002")) == [dashed["orderNumber"]]
+    assert _numbers(_search(client, headers, keyword="0912555003")) == [plus["orderNumber"]]

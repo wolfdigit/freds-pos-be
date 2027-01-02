@@ -26,11 +26,12 @@ Base path: `/api/v1`.
 Write path (`POST` / `PUT`):
 
 1. `phone` is required. Empty / whitespace-only is rejected.
-2. Allowed characters after trim: digits (ASCII or fullwidth), a leading `+` only, spaces (including ideographic space), `-` / `－`, `(` `)` / `（` `）`. Letters and other symbols → `422` `CUSTOMER_PHONE_INVALID`.
-3. Stored `phone` is the **trimmed input**. Hyphens and spaces the client sent are kept. Raw `phone` stays UNIQUE.
-4. Internal `phone_normalized` (not in the JSON response) is the search / duplicate key:
+2. Convert to halfwidth first: fullwidth digits `０-９`, fullwidth `＋－（）`, and ideographic space `U+3000` become their ASCII counterparts. Then validate the converted string.
+3. Allowed characters after that conversion: ASCII digits, a leading `+` only, any Unicode whitespace (including NBSP `U+00A0`, treated like a space), `-`, and parentheses `()`. Letters and other symbols → `422` `CUSTOMER_PHONE_INVALID`.
+4. Stored `phone` is the **trimmed input**. Hyphens and spaces the client sent are kept. Raw `phone` stays UNIQUE.
+5. Internal `phone_normalized` (not in the JSON response) is the search / duplicate key:
    - fullwidth digits and `＋－（）` → halfwidth
-   - strip spaces, hyphens, parentheses
+   - strip Unicode whitespace, hyphens, parentheses
    - `+886` and `+886(0)` become a local number with a leading `0` (`+886912111222` → `0912111222`)
    - other country codes keep `+` and the country code (`+819012345678` stays `+819012345678`)
 
