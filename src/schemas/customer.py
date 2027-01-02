@@ -49,6 +49,7 @@ class CreateCustomerRequest(BaseModel):
     email: Optional[EmailStr] = None
     vip_tier: Optional[VipTier] = Field(None, alias="vipTier")
     note: Optional[str] = None
+    confirm_duplicate_phone: Optional[bool] = Field(None, alias="confirmDuplicatePhone")
 
     @field_validator("name")
     @classmethod
@@ -85,6 +86,7 @@ class UpdateCustomerRequest(BaseModel):
     email: Optional[EmailStr] = None
     vip_tier: Optional[VipTier] = Field(None, alias="vipTier")
     note: Optional[str] = None
+    confirm_duplicate_phone: Optional[bool] = Field(None, alias="confirmDuplicatePhone")
 
     @field_validator("name")
     @classmethod

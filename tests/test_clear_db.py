@@ -163,6 +163,7 @@ def _seed_all_tables(engine) -> None:
                     id="cus-1",
                     name="測試會員",
                     phone="0911111111",
+                    phone_normalized="0911111111",
                     vip_tier="normal",
                     total_spent=1000,
                     created_at=now,

@@ -49,6 +49,9 @@ class CheckoutOrder(Base):
     )
     customer_name: Mapped[Optional[str]] = mapped_column(String(256), nullable=True)
     customer_phone: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    customer_phone_normalized: Mapped[Optional[str]] = mapped_column(
+        String(64), nullable=True, index=True
+    )
     items_subtotal: Mapped[int] = mapped_column(Integer, nullable=False)
     discount_amount: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     shipping_fee: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

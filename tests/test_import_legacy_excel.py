@@ -305,10 +305,18 @@ def test_execute_writes_and_rerun_is_idempotent(tmp_path, db_url):
         customers = {c.name: c for c in db.scalars(select(Customer))}
         assert set(customers) == {"QA 會員甲", "QA 會員乙", "QA 會員丙"}
         assert customers["QA 會員丙"].phone == "00000001"
+        assert customers["QA 會員丙"].phone_normalized == "00000001"
         a, b = customers["QA 會員甲"], customers["QA 會員乙"]
-        assert (a.phone, a.email, a.vip_tier, a.total_spent) == ("0900000001", "qa-a@example.com", "normal", 0)
+        assert (a.phone, a.phone_normalized, a.email, a.vip_tier, a.total_spent) == (
+            "0900-000-001",
+            "0900000001",
+            "qa-a@example.com",
+            "normal",
+            0,
+        )
         assert a.note == "舊系統等級：Retail"
         assert b.phone == "0900000002"
+        assert b.phone_normalized == "0900000002"
         assert b.note == "舊系統等級：A；群組：Group_QA；預設運費：100；免運門檻：1000；常用物流：順豐"
 
         # 有人在新系統改了庫存：重跑會設回檔案數量（不是再加 7）。
@@ -349,7 +357,16 @@ def test_updates_existing_rows_by_natural_key(tmp_path, db_url):
                 name="舊品名", scale="1/64", list_price=1, status="active", deleted=False, note="keep",
             )
         )
-        db.add(Customer(id="cust-old", name="舊名字", phone="0900000001", vip_tier="watch", total_spent=999))
+        db.add(
+            Customer(
+                id="cust-old",
+                name="舊名字",
+                phone="0900000001",
+                phone_normalized="0900000001",
+                vip_tier="watch",
+                total_spent=999,
+            )
+        )
         db.commit()
     engine.dispose()
     xlsx = _workbook(
@@ -470,7 +487,16 @@ def test_password_never_printed(tmp_path, monkeypatch):
 def test_placeholder_phone_skips_existing_numbers_and_matches_by_name(tmp_path, db_url):
     engine = create_engine(db_url)
     with Session(engine) as db:
-        db.add(Customer(id="cust-taken", name="QA 已存在", phone="00000001", vip_tier="normal", total_spent=0))
+        db.add(
+            Customer(
+                id="cust-taken",
+                name="QA 已存在",
+                phone="00000001",
+                phone_normalized="00000001",
+                vip_tier="normal",
+                total_spent=0,
+            )
+        )
         db.commit()
     engine.dispose()
     rows = [

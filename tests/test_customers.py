@@ -97,6 +97,7 @@ def test_legacy_vip_tiers_rejected_on_input_and_coerced_on_read(client, google_j
                 id="cust-legacy",
                 name="舊資料會員",
                 phone="0922000002",
+                phone_normalized="0922000002",
                 vip_tier="S",
                 total_spent=0,
             )

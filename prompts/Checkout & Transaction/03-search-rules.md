@@ -33,7 +33,7 @@ Adding to the cart, changing quantity, switching SKU, and manual price stay in `
 | `customerId` | `checkout_order.customer_id` equals |
 | `orderNumber` | `order_number` equals |
 | `productId` | A line `product_id` equals |
-| `keyword` | `order_number`, `customer_name`, or `customer_phone` contains the trimmed text. Phone also tries the canonical form (strip spaces, hyphens, parentheses), same idea as customer search. Null name or phone does not match that branch. There is no invoice number to match. |
+| `keyword` | `order_number` or `customer_name` contains the trimmed text. Phone matching uses the order snapshot `customer_phone_normalized` (same normalize rules as member search: halfwidth, strip Unicode whitespace/hyphens/parentheses, `+886` / `+886(0)` → `0…`). It does **not** look up the live member `customer_id` / current member phone, so deleted members and older snapshot formats still match. Null name or phone does not match that branch. There is no invoice number to match. |
 | `productKeyword` | A line `name` contains (case-insensitive), or a line `sku` contains after `normalizeSku` on both sides when the normalized query is non-empty |
 | `startDate` | `created_at >=` (converted to UTC; no offset = UTC) |
 | `endDate` | `created_at <` (converted to UTC; no offset = UTC) |
