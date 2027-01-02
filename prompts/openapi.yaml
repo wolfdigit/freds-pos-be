@@ -1304,11 +1304,18 @@ paths:
               schema:
                 $ref: '#/components/schemas/Customer'
         '409':
-          description: Duplicate display phone, or duplicate normalized phone without confirmation
+          description: |
+            Phone already used (`CUSTOMER_PHONE_DUPLICATE`) or email already used
+            (`CUSTOMER_EMAIL_DUPLICATE`). For phone duplicates, `exactMatch: true`
+            means the trimmed display phone is identical and cannot be overridden.
+            `exactMatch: false` means only the normalized key matches; resend with
+            `confirmDuplicatePhone: true` to create anyway.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/CustomerPhoneDuplicateError'
+                oneOf:
+                  - $ref: '#/components/schemas/CustomerPhoneDuplicateError'
+                  - $ref: '#/components/schemas/BusinessError'
               examples:
                 exactMatch:
                   value:
@@ -1328,6 +1335,10 @@ paths:
                       - id: cust-bbb
                         name: 甲
                         phone: 0912-333-444
+                email:
+                  value:
+                    code: CUSTOMER_EMAIL_DUPLICATE
+                    message: 電子信箱已存在
         '422':
           description: Invalid phone characters, missing phone, or other request validation
           content:
@@ -1410,19 +1421,41 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          description: Duplicate display phone, or duplicate normalized phone without confirmation
+          description: |
+            Phone already used (`CUSTOMER_PHONE_DUPLICATE`) or email already used
+            (`CUSTOMER_EMAIL_DUPLICATE`). For phone duplicates, `exactMatch: true`
+            means the trimmed display phone is identical and cannot be overridden.
+            `exactMatch: false` means only the normalized key matches; resend with
+            `confirmDuplicatePhone: true` to update anyway.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/CustomerPhoneDuplicateError'
-              example:
-                code: CUSTOMER_PHONE_DUPLICATE
-                message: 手機號碼已存在
-                exactMatch: false
-                existingCustomers:
-                  - id: cust-bbb
-                    name: 甲
-                    phone: 0912-333-444
+                oneOf:
+                  - $ref: '#/components/schemas/CustomerPhoneDuplicateError'
+                  - $ref: '#/components/schemas/BusinessError'
+              examples:
+                exactMatch:
+                  value:
+                    code: CUSTOMER_PHONE_DUPLICATE
+                    message: 手機號碼已存在
+                    exactMatch: true
+                    existingCustomers:
+                      - id: cust-aaa
+                        name: 甲
+                        phone: '0912333444'
+                normalizedMatch:
+                  value:
+                    code: CUSTOMER_PHONE_DUPLICATE
+                    message: 手機號碼已存在
+                    exactMatch: false
+                    existingCustomers:
+                      - id: cust-bbb
+                        name: 甲
+                        phone: 0912-333-444
+                email:
+                  value:
+                    code: CUSTOMER_EMAIL_DUPLICATE
+                    message: 電子信箱已存在
         '422':
           description: Invalid or cleared phone, or other request validation
           content:
@@ -2948,6 +2981,20 @@ components:
       type: string
       enum: [normal, watch, blocked]
 
+    CustomerPhone:
+      type: string
+      description: |
+        Customer phone after trim. Allowed characters: digits, a leading `+`, spaces, `-`,
+        and parentheses `()` / `（）`. Letters and other symbols are rejected.
+        At most one `+`, and it must be the first character.
+        Duplicate checks compare both the raw trimmed string (`exactMatch: true`) and a
+        normalized key: strip spaces, hyphens, and parentheses; convert `+886…` / `+886(0)…`
+        to a leading `0`. Other country codes keep `+` and the country code.
+      examples:
+        - '0912345678'
+        - '0912-345-678'
+        - '+886912345678'
+
     Customer:
       type: object
       required:
@@ -2966,7 +3013,9 @@ components:
           description: Customer_Name (客戶姓名/名稱)
         phone:
           type: string
-          description: Trimmed display phone as stored. UNIQUE. Search and normalized-duplicate checks use a separate internal key that is not returned.
+          description: |
+            Phone (電話/手機). Stored as submitted (trimmed). UNIQUE.
+            The customer response does not include `phoneNormalized`.
         email:
           type: string
           format: email
@@ -3006,8 +3055,7 @@ components:
         name:
           type: string
         phone:
-          type: string
-          description: Required. Stored trimmed. Allowed characters are digits, a leading `+`, spaces, hyphens, and parentheses (fullwidth forms accepted).
+          $ref: '#/components/schemas/CustomerPhone'
         email:
           type: string
           format: email
@@ -3027,8 +3075,7 @@ components:
         name:
           type: string
         phone:
-          type: string
-          description: When sent, cannot be blank. Same validation and uniqueness rules as create.
+          $ref: '#/components/schemas/CustomerPhone'
         email:
           type: string
           format: email
