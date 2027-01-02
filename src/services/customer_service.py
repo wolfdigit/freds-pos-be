@@ -97,6 +97,61 @@ def _prepare_phone_fields(raw_phone: str) -> tuple[str, str]:
     return display, normalized
 
 
+def _integrity_error_parts(exc: IntegrityError) -> tuple[str | None, str | None, str]:
+    orig = getattr(exc, "orig", None)
+    sqlstate = getattr(orig, "pgcode", None) or getattr(orig, "sqlstate", None)
+    diag = getattr(orig, "diag", None)
+    name = getattr(diag, "constraint_name", None) if diag is not None else None
+    if name is None:
+        name = getattr(orig, "constraint_name", None)
+    chunks = [str(orig if orig is not None else exc), str(exc)]
+    if name:
+        chunks.append(str(name))
+    if diag is not None:
+        for attr in ("message_detail", "message_primary"):
+            value = getattr(diag, attr, None)
+            if value:
+                chunks.append(str(value))
+    return sqlstate, name, " ".join(chunks)
+
+
+def _customer_unique_conflict(exc: IntegrityError) -> str | None:
+    """Return 'phone' or 'email' when this IntegrityError is that unique constraint."""
+    sqlstate, name, text = _integrity_error_parts(exc)
+    if sqlstate not in (None, "23505"):
+        return None
+    lowered = text.lower()
+    named = (name or "").lower()
+    if sqlstate is None and "unique" not in lowered and not named:
+        return None
+
+    email_hit = (
+        named in {"customer_email_key", "uq_customer_email", "ix_customer_email"}
+        or "customer.email" in lowered
+        or "customer_email_key" in lowered
+        or "key (email)=" in lowered
+    )
+    phone_hit = (
+        named in {"customer_phone_key", "uq_customer_phone", "ix_customer_phone"}
+        or "customer.phone" in lowered
+        or "customer_phone_key" in lowered
+        or "key (phone)=" in lowered
+        or "unique phone" in lowered
+    )
+    if "phone_normalized" in lowered and "customer.phone" not in lowered and "key (phone)=" not in lowered:
+        phone_hit = named in {"customer_phone_key", "uq_customer_phone", "ix_customer_phone"}
+
+    if email_hit and not phone_hit:
+        return "email"
+    if phone_hit and not email_hit:
+        return "phone"
+    if email_hit:
+        return "email"
+    if phone_hit:
+        return "phone"
+    return None
+
+
 class CustomerService:
     # 綁定此 service 使用的資料庫 session，後續 CRUD 都走這個連線。
     def __init__(self, db: Session) -> None:
@@ -164,16 +219,37 @@ class CustomerService:
         if normalized_matches:
             self._raise_phone_duplicate(exact_match=False, matches=normalized_matches)
 
+    def _raise_from_customer_integrity(
+        self,
+        exc: IntegrityError,
+        *,
+        display_phone: str,
+        exclude_id: Optional[str] = None,
+    ) -> None:
+        conflict = _customer_unique_conflict(exc)
+        if conflict == "email":
+            raise BusinessException(
+                status_code=409,
+                code=BusinessErrorCode.CUSTOMER_EMAIL_DUPLICATE,
+                message="電子信箱已存在",
+            )
+        if conflict == "phone":
+            matches = self._find_by_display_phone(display_phone, exclude_id=exclude_id)
+            if matches:
+                self._raise_phone_duplicate(exact_match=True, matches=matches)
+        raise exc
+
     def _commit_customer_or_duplicate(self, customer: Customer, display_phone: str) -> None:
         self.db.add(customer)
         try:
             self.db.commit()
-        except IntegrityError:
+        except IntegrityError as exc:
             self.db.rollback()
-            matches = self._find_by_display_phone(display_phone)
-            if not matches:
-                raise
-            self._raise_phone_duplicate(exact_match=True, matches=matches)
+            self._raise_from_customer_integrity(
+                exc,
+                display_phone=display_phone,
+                exclude_id=customer.id,
+            )
 
     # 確認小寫電子信箱未被其他會員使用；重複則拋 409。
     def _ensure_email_unique(
@@ -310,12 +386,13 @@ class CustomerService:
         try:
             self.db.add(customer)
             self.db.commit()
-        except IntegrityError:
+        except IntegrityError as exc:
             self.db.rollback()
-            matches = self._find_by_display_phone(display_for_integrity)
-            if not matches:
-                raise
-            self._raise_phone_duplicate(exact_match=True, matches=matches)
+            self._raise_from_customer_integrity(
+                exc,
+                display_phone=display_for_integrity,
+                exclude_id=customer_id,
+            )
         return _to_customer_schema(self._get_by_id_or_raise(customer_id))
 
     # 硬刪除會員列。先把訂單的 customer_id 清空（與外鍵 ON DELETE SET NULL 相同），

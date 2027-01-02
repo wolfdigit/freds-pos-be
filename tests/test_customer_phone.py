@@ -244,3 +244,133 @@ def test_migration_backfill_uses_shared_normalizer():
     text = migration.read_text(encoding="utf-8")
     assert "from src.services.phone import normalize_phone" in text
     assert "normalize_phone(row.phone" in text
+
+
+def test_update_email_conflict_is_not_phone_duplicate(client, google_jwks):
+    headers = _staff_headers(client, google_jwks)
+    first = client.post(
+        "/api/v1/customers",
+        json={"name": "甲", "phone": "0912000001", "email": "a@example.com"},
+        headers=headers,
+    )
+    second = client.post(
+        "/api/v1/customers",
+        json={"name": "乙", "phone": "0912000002", "email": "b@example.com"},
+        headers=headers,
+    )
+    assert first.status_code == 201, first.text
+    assert second.status_code == 201, second.text
+
+    conflict = client.put(
+        f"/api/v1/customers/{second.json()['id']}",
+        json={"email": "a@example.com"},
+        headers=headers,
+    )
+    assert conflict.status_code == 409, conflict.text
+    body = conflict.json()
+    assert body["code"] == "CUSTOMER_EMAIL_DUPLICATE"
+    assert body["code"] != "CUSTOMER_PHONE_DUPLICATE"
+    assert "exactMatch" not in body
+    assert "existingCustomers" not in body
+
+
+def test_update_keeping_own_phone_ok(client, google_jwks):
+    headers = _staff_headers(client, google_jwks)
+    created = client.post(
+        "/api/v1/customers",
+        json={"name": "本人", "phone": "0912000003", "email": "self@example.com"},
+        headers=headers,
+    )
+    assert created.status_code == 201, created.text
+    customer_id = created.json()["id"]
+
+    updated = client.put(
+        f"/api/v1/customers/{customer_id}",
+        json={"phone": "0912000003", "name": "本人改名"},
+        headers=headers,
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["phone"] == "0912000003"
+    assert updated.json()["name"] == "本人改名"
+
+
+def test_update_race_email_unique_maps_to_email_duplicate(client, google_jwks):
+    headers = _staff_headers(client, google_jwks)
+    first = client.post(
+        "/api/v1/customers",
+        json={"name": "甲", "phone": "0912000004", "email": "race-a@example.com"},
+        headers=headers,
+    )
+    second = client.post(
+        "/api/v1/customers",
+        json={"name": "乙", "phone": "0912000005", "email": "race-b@example.com"},
+        headers=headers,
+    )
+    assert first.status_code == 201, first.text
+    assert second.status_code == 201, second.text
+
+    with patch.object(CustomerService, "_ensure_email_unique", lambda *args, **kwargs: None):
+        conflict = client.put(
+            f"/api/v1/customers/{second.json()['id']}",
+            json={"email": "race-a@example.com"},
+            headers=headers,
+        )
+    assert conflict.status_code == 409, conflict.text
+    body = conflict.json()
+    assert body["code"] == "CUSTOMER_EMAIL_DUPLICATE"
+    assert body.get("exactMatch") is None
+    assert body.get("existingCustomers") is None
+
+
+def test_update_race_phone_unique_lists_only_other_customer(client, google_jwks):
+    headers = _staff_headers(client, google_jwks)
+    first = client.post(
+        "/api/v1/customers",
+        json={"name": "甲", "phone": "0912000006"},
+        headers=headers,
+    )
+    second = client.post(
+        "/api/v1/customers",
+        json={"name": "乙", "phone": "0912000007"},
+        headers=headers,
+    )
+    assert first.status_code == 201, first.text
+    assert second.status_code == 201, second.text
+    other_id = first.json()["id"]
+    self_id = second.json()["id"]
+
+    with patch.object(CustomerService, "_ensure_phone_allowed", lambda *args, **kwargs: None):
+        conflict = client.put(
+            f"/api/v1/customers/{self_id}",
+            json={"phone": "0912000006"},
+            headers=headers,
+        )
+    assert conflict.status_code == 409, conflict.text
+    body = conflict.json()
+    assert body["code"] == "CUSTOMER_PHONE_DUPLICATE"
+    assert body["exactMatch"] is True
+    ids = [row["id"] for row in body["existingCustomers"]]
+    assert ids == [other_id]
+    assert self_id not in ids
+
+
+def test_create_race_email_unique_maps_to_email_duplicate(client, google_jwks):
+    headers = _staff_headers(client, google_jwks)
+    first = client.post(
+        "/api/v1/customers",
+        json={"name": "甲", "phone": "0912000008", "email": "create-a@example.com"},
+        headers=headers,
+    )
+    assert first.status_code == 201, first.text
+
+    with patch.object(CustomerService, "_ensure_email_unique", lambda *args, **kwargs: None):
+        conflict = client.post(
+            "/api/v1/customers",
+            json={"name": "乙", "phone": "0912000009", "email": "create-a@example.com"},
+            headers=headers,
+        )
+    assert conflict.status_code == 409, conflict.text
+    body = conflict.json()
+    assert body["code"] == "CUSTOMER_EMAIL_DUPLICATE"
+    assert body.get("exactMatch") is None
+    assert body.get("existingCustomers") is None
